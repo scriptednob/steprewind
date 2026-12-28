@@ -113,7 +113,7 @@ impl Workspace {
             }
             match known.get(path) {
                 Some(old) if old.kind == entry.kind && old.blob.is_some() => {
-                    entry.blob = old.blob.clone();
+                    entry.blob.clone_from(&old.blob);
                 }
                 _ => changed.push(path.clone()),
             }
@@ -133,7 +133,7 @@ impl Workspace {
             if let Some(old) = self.latest.get(path)
                 && old.kind == entry.kind
             {
-                entry.blob = old.blob.clone();
+                entry.blob.clone_from(&old.blob);
             }
         }
         self.latest = tree;
@@ -277,7 +277,7 @@ impl Workspace {
                 if let Some(entry) = restored.get_mut(*path)
                     && has_same_content(&entry.kind, &saved.kind)
                 {
-                    entry.blob = saved.blob.clone();
+                    entry.blob.clone_from(&saved.blob);
                 }
             }
         }
@@ -286,7 +286,7 @@ impl Workspace {
                 && let Some(saved) = target.get(path)
                 && saved.kind == entry.kind
             {
-                entry.blob = saved.blob.clone();
+                entry.blob.clone_from(&saved.blob);
             }
         }
         self.latest = restored;

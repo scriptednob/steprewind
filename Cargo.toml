@@ -2,6 +2,8 @@
 name = "steprewind"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
+repository = "https://github.com/scriptednob/steprewind"
 publish = false
 
 [dependencies]
@@ -10,3 +12,17 @@ clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
 rustyline = { version = "19", default-features = false }
 tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_qualifications = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+assigning_clones = "warn"
+dbg_macro = "warn"
+manual_assert = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+todo = "warn"
+uninlined_format_args = "warn"
