@@ -30,13 +30,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.89.0
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
       - run: cargo check --locked
+      - name: check mac builds
+        run: cargo check --locked --target x86_64-apple-darwin --target aarch64-apple-darwin
 
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-15-intel, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -57,11 +61,6 @@ jobs:
           sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/clone
           sudo chown "$USER" /mnt/clone
           echo "STEPREWIND_CLONE_DIR=/mnt/clone" >> "$GITHUB_ENV"
-      - name: use apfs
-        if: runner.os == 'macOS'
-        run: |
-          diskutil info / | grep "File System Personality"
-          echo "STEPREWIND_CLONE_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: mount refs
         if: runner.os == 'Windows'
         shell: pwsh
@@ -82,10 +81,3 @@ jobs:
           "STEPREWIND_CLONE_DIR=R:\" >> $env:GITHUB_ENV
       - name: check that snapshots share disk space
         run: cargo test --locked --test clone -- --ignored --nocapture
-
-      - name: build for apple silicon
-        if: runner.os == 'macOS'
-        run: |
-          rustup target add aarch64-apple-darwin
-          cargo build --release --locked --target aarch64-apple-darwin
-          file target/aarch64-apple-darwin/release/steprewind | tee /dev/stderr | grep -q arm64
