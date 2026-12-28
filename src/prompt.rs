@@ -30,7 +30,11 @@ const HELP: [(&str, &str, &str); 7] = [
         ":edit",
         "change the current step, then rewind it and run it",
     ),
-    (":c", ":continue", "run from the current position"),
+    (
+        ":c",
+        ":continue",
+        "run from the current position (skips a failed step)",
+    ),
     (":q", ":quit", "stop and leave the files as they are"),
     (":h", ":help", "show this list"),
 ];
