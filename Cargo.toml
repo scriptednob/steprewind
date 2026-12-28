@@ -1,11 +1,11 @@
 [package]
 name = "steprewind"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
+description = "Rewind a shell script when it fails, fix it and carry on."
 rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/scriptednob/steprewind"
-publish = false
 
 [dependencies]
 anstream = "1"
