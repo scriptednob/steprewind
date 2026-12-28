@@ -21,7 +21,20 @@ impl Run {
         Self::start_with_env(files, source, &[("EDITOR", editor)])
     }
 
+    fn start_with_breakpoints(source: &str, steps: &str) -> Self {
+        Self::start_with_options(&[], source, &["--break", steps], &[])
+    }
+
     fn start_with_env(files: &[(&str, &str)], source: &str, variables: &[(&str, &str)]) -> Self {
+        Self::start_with_options(files, source, &[], variables)
+    }
+
+    fn start_with_options(
+        files: &[(&str, &str)],
+        source: &str,
+        options: &[&str],
+        variables: &[(&str, &str)],
+    ) -> Self {
         let dir = TempDir::new().unwrap();
         for (path, content) in files {
             let path = dir.path().join(path);
@@ -30,7 +43,9 @@ impl Run {
         }
         fs::write(dir.path().join("script.sh"), source).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_steprewind"))
-            .args(["run", "script.sh"])
+            .arg("run")
+            .args(options)
+            .arg("script.sh")
             .env_remove("VISUAL")
             .env_remove("EDITOR")
             .envs(variables.iter().copied())
@@ -439,4 +454,152 @@ fn picks_the_first_available_editor() {
     assert_eq!(edit_with_programs(&["nano", "vi"]), "nano\n");
     assert_eq!(edit_with_programs(&["vi"]), "vi\n");
     assert!(edit_with_programs(&[]).contains("no editor found"));
+}
+
+fn diff_lines(output: &str) -> Vec<&str> {
+    output
+        .lines()
+        .filter_map(|line| line.strip_prefix("  "))
+        .collect()
+}
+
+#[test]
+fn shows_what_a_step_changed() {
+    let mut run = Run::start(
+        &[("edited.txt", "one\n"), ("old/deep.txt", "x\n")],
+        "KEEP=1\nCOUNT=1 LABEL=old\n{ echo two >> edited.txt; rm -r old; mkdir -p new/empty; echo x > new/a; COUNT=2; unset LABEL; }\ntrue\nfalse\n",
+    );
+    assert_eq!(
+        diff_lines(&run.command(":diff 2")),
+        ["+ $COUNT: \"1\"", "+ $LABEL: \"old\""]
+    );
+    assert_eq!(
+        diff_lines(&run.command(":d 3")),
+        [
+            "~ edited.txt",
+            "+ new/a",
+            "+ new/empty",
+            "- old/deep.txt",
+            "~ $COUNT: \"1\" -> \"2\"",
+            "- $LABEL",
+        ]
+    );
+    assert_eq!(
+        diff_lines(&run.command(":diff 4")),
+        ["no files or variables changed"]
+    );
+}
+
+#[test]
+fn shows_what_the_failed_step_changed() {
+    let mut run = Run::start(
+        &[],
+        "A=1\nset -e\nif true; then\n  A=2\n  echo x > made\n  false\nfi\n",
+    );
+    let output = run.command(":diff");
+    assert!(output.contains("step 3/3 if true; then"), "{output}");
+    assert_eq!(diff_lines(&output), ["+ made", "~ $A: \"1\" -> \"2\""]);
+}
+
+#[test]
+fn shows_changes_to_multiline_and_array_variables() {
+    let mut run = Run::start(
+        &[],
+        "TEXT=$'a\\nb'\nLIST=(1 2)\nTEXT=$'a\\nc' LIST[1]=3\nexport TEXT\nfalse\n",
+    );
+    let output = run.command(":diff 3");
+    let lines = diff_lines(&output);
+    assert_eq!(lines.len(), 2, "{output}");
+    assert!(lines[0].starts_with("~ $LIST: "), "{output}");
+    assert!(lines[1].starts_with("~ $TEXT: "), "{output}");
+    let output = run.command(":diff 4");
+    assert!(output.contains("declare -x TEXT="), "{output}");
+}
+
+#[test]
+fn diff_ignores_files_rewritten_with_the_same_content() {
+    let mut run = Run::start(
+        &[("a.txt", "same\n")],
+        "echo same > a.txt\ntrue\necho new > b.txt\nfalse\n",
+    );
+    assert_eq!(
+        diff_lines(&run.command(":diff 1")),
+        ["no files or variables changed"]
+    );
+    run.command(":rewind 2");
+    run.command(":continue");
+    assert_eq!(
+        diff_lines(&run.command(":diff 1")),
+        ["no files or variables changed"]
+    );
+    assert_eq!(diff_lines(&run.command(":diff 3")), ["+ b.txt"]);
+}
+
+#[test]
+fn diff_rejects_steps_that_have_not_run() {
+    let mut run = Run::start(&[], "true\nfalse\ntrue\n");
+    assert!(run.command(":diff 3").contains("choose a step from 1 to 2"));
+    assert!(run.command(":diff 0").contains("choose a step from 1 to 2"));
+    assert!(run.command(":diff x").contains("usage: :diff [n]"));
+}
+
+#[test]
+fn stops_before_a_breakpoint() {
+    let mut run = Run::start_with_breakpoints("A=1\necho x > made\nA=2\necho $A > end\n", "2,4");
+    assert!(!run.path().join("made").exists());
+    assert!(run.command(":diff").contains("+ $A: \"1\""));
+    assert!(run.command(":diff 2").contains("choose a step from 1 to 1"));
+
+    let output = run.command(":continue");
+    assert!(output.contains("stopped before step 4/4"), "{output}");
+    assert!(run.path().join("made").exists());
+    assert!(!run.path().join("end").exists());
+
+    let output = run.command(":rewind 1");
+    assert!(output.contains("back to before step 1"), "{output}");
+    let output = run.command(":continue");
+    assert!(output.contains("stopped before step 2/4"), "{output}");
+    run.command(":continue");
+    let (code, output, dir) = run.finish(":continue");
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("all 4 steps finished"), "{output}");
+    assert_eq!(fs::read_to_string(dir.path().join("end")).unwrap(), "2\n");
+}
+
+#[test]
+fn quitting_at_a_breakpoint_runs_the_exit_trap() {
+    let run = Run::start_with_breakpoints("trap 'echo x > cleaned' EXIT\necho x > made\n", "2");
+    let (code, _, dir) = run.finish(":quit");
+    assert_eq!(code, 1);
+    assert!(dir.path().join("cleaned").exists());
+    assert!(!dir.path().join("made").exists());
+}
+
+#[test]
+fn diff_at_the_first_step_has_nothing_to_show() {
+    let mut run = Run::start_with_breakpoints("true\n", "1");
+    assert!(run.command(":diff").contains("no step has run yet"));
+}
+
+#[test]
+fn edits_a_step_at_a_breakpoint() {
+    let mut run = Run::start_with_breakpoints("true\necho one > out\n", "2");
+    run.send(":edit");
+    let (code, output, dir) = run.finish("echo two > out");
+    assert_eq!(code, 0, "{output}");
+    assert_eq!(fs::read_to_string(dir.path().join("out")).unwrap(), "two\n");
+}
+
+#[test]
+fn rejects_breakpoints_outside_the_script() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("script.sh"), "echo x > made\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+        .args(["run", "--break", "2", "script.sh"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("choose a step from 1 to 1"));
+    assert!(!dir.path().join("made").exists());
 }

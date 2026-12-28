@@ -10,6 +10,7 @@ use crate::style::{NOTICE, QUESTION, STEP};
 
 pub enum Action {
     Steps,
+    Diff(Option<usize>),
     Rewind(usize),
     Retry,
     Edit,
@@ -17,8 +18,13 @@ pub enum Action {
     Quit,
 }
 
-const HELP: [(&str, &str, &str); 7] = [
+const HELP: [(&str, &str, &str); 8] = [
     (":s", ":steps", "list the steps"),
+    (
+        ":d",
+        ":diff [n]",
+        "show the files and variables step n changed",
+    ),
     (
         ":rw",
         ":rewind <n>",
@@ -78,6 +84,12 @@ impl Prompt {
             };
             match (name.trim_start_matches(':'), args) {
                 ("steps" | "s", []) => return Ok(Action::Steps),
+                ("diff" | "d", []) => return Ok(Action::Diff(None)),
+                ("diff" | "d", [number]) => match number.parse() {
+                    Ok(number) => return Ok(Action::Diff(Some(number))),
+                    Err(_) => eprintln!("{NOTICE}usage: :diff [n]{NOTICE:#}"),
+                },
+                ("diff" | "d", _) => eprintln!("{NOTICE}usage: :diff [n]{NOTICE:#}"),
                 ("rewind" | "rw", [number]) => match number.parse() {
                     Ok(number) => return Ok(Action::Rewind(number)),
                     Err(_) => eprintln!("{NOTICE}usage: :rewind <n>{NOTICE:#}"),

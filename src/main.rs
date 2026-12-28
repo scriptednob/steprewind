@@ -1,3 +1,4 @@
+mod diff;
 mod editor;
 mod parser;
 mod prompt;
@@ -34,6 +35,13 @@ enum Command {
         workspace: PathBuf,
         #[arg(long)]
         no_snapshots: bool,
+        #[arg(
+            long = "break",
+            value_name = "STEP",
+            value_delimiter = ',',
+            conflicts_with = "no_snapshots"
+        )]
+        breakpoints: Vec<usize>,
         script: PathBuf,
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
@@ -49,12 +57,13 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Run {
             workspace,
             no_snapshots,
+            breakpoints,
             script,
             args,
         } => {
             let script = Script::load(&shell, &script)?;
             let workspace = (!no_snapshots).then_some(workspace.as_path());
-            runner::run(&shell, &script, &args, workspace)
+            runner::run(&shell, &script, &args, workspace, &breakpoints)
         }
         Command::Steps { script } => {
             let script = Script::load(&shell, &script)?;

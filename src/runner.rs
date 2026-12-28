@@ -4,8 +4,9 @@ use std::time::Instant;
 
 use anstream::eprintln;
 use anstyle::Style;
-use anyhow::Result;
+use anyhow::{Result, bail};
 
+use crate::diff;
 use crate::editor;
 use crate::parser::{Script, Step, check_syntax};
 use crate::prompt::{Action, Prompt};
@@ -28,7 +29,9 @@ struct Runner<'a> {
     prompt: Prompt,
     session: Session<'a>,
     workspace: Option<Workspace>,
+    breakpoints: &'a [usize],
     checkpoints: Vec<Checkpoint>,
+    after_failure: Option<Checkpoint>,
     next: usize,
 }
 
@@ -37,7 +40,15 @@ pub fn run(
     script: &Script,
     args: &[String],
     workspace: Option<&Path>,
+    breakpoints: &[usize],
 ) -> Result<i32> {
+    let total = script.steps.len();
+    if let Some(number) = breakpoints
+        .iter()
+        .find(|&&number| number == 0 || number > total)
+    {
+        bail!("cannot break at step {number}, choose a step from 1 to {total}");
+    }
     let mut runner = Runner {
         shell,
         script,
@@ -47,7 +58,9 @@ pub fn run(
         prompt: Prompt::new()?,
         session: Session::new(shell, script, args)?,
         workspace: workspace.map(Workspace::open).transpose()?,
+        breakpoints,
         checkpoints: Vec::new(),
+        after_failure: None,
         next: 0,
     };
     let code = runner.run()?;
@@ -59,9 +72,22 @@ impl Runner<'_> {
     fn run(&mut self) -> Result<i32> {
         let total = self.steps.len();
         let mut last_code = 0;
+        let mut is_resumed = false;
 
         while let Some(step) = self.steps.get(self.next).cloned() {
             self.save_checkpoint()?;
+            let was_resumed = std::mem::take(&mut is_resumed);
+            if !was_resumed && self.breakpoints.contains(&step.index) {
+                eprintln!(
+                    "\n{NOTICE}stopped before step {}/{total}{NOTICE:#}\n  {MUTED}{}:{}:{MUTED:#} {}",
+                    step.index, self.script.name, step.line, step.title
+                );
+                if self.pause(false)? {
+                    is_resumed = true;
+                    continue;
+                }
+                return self.session.run_exit_trap(1);
+            }
             eprintln!(
                 "{STEP}[{}/{total}]{STEP:#} {TITLE}{}{TITLE:#}",
                 step.index, step.title
@@ -89,7 +115,8 @@ impl Runner<'_> {
                     "  {MUTED}{}:{}:{MUTED:#} {}",
                     self.script.name, step.line, step.title
                 );
-                if self.pause()? {
+                if self.pause(true)? {
+                    is_resumed = true;
                     continue;
                 }
             }
@@ -124,6 +151,7 @@ impl Runner<'_> {
                 started.elapsed().as_secs_f64()
             );
         }
+        self.after_failure = None;
         self.checkpoints.truncate(self.next);
         self.checkpoints.push(Checkpoint {
             files,
@@ -132,17 +160,26 @@ impl Runner<'_> {
         Ok(())
     }
 
-    fn pause(&mut self) -> Result<bool> {
+    fn pause(&mut self, mut has_failed: bool) -> Result<bool> {
         let Some(workspace) = &mut self.workspace else {
             return Ok(false);
         };
-        workspace.mark()?;
+        if has_failed {
+            self.after_failure = Some(Checkpoint {
+                files: workspace.mark()?,
+                state: self.session.state()?,
+            });
+        }
         eprintln!("type {STEP}:help{STEP:#} to see what you can do");
 
-        let mut has_failed = true;
         loop {
             match self.prompt.read_action(self.next + 1)? {
                 Action::Steps => self.print_steps(),
+                Action::Diff(number) => {
+                    if let Err(error) = self.print_diff(number) {
+                        eprintln!("{FAILURE}{error:#}{FAILURE:#}");
+                    }
+                }
                 Action::Rewind(number) => {
                     if self.try_rewind(number) {
                         has_failed = false;
@@ -241,11 +278,11 @@ impl Runner<'_> {
 
     fn rewind(&mut self, number: usize) -> Result<()> {
         if number == 0 || number > self.checkpoints.len() {
-            anyhow::bail!("choose a step from 1 to {}", self.checkpoints.len());
+            bail!("choose a step from 1 to {}", self.checkpoints.len());
         }
         self.keep_edits()?;
         let Some(workspace) = &mut self.workspace else {
-            anyhow::bail!("snapshots are turned off");
+            bail!("snapshots are turned off");
         };
 
         let started = Instant::now();
@@ -268,12 +305,44 @@ impl Runner<'_> {
         let snapshots = self
             .checkpoints
             .iter_mut()
+            .chain(&mut self.after_failure)
             .map(|checkpoint| &mut checkpoint.files);
         for path in workspace.adopt_edits(snapshots)? {
             eprintln!(
                 "{NOTICE}keeping your change to {}{NOTICE:#}",
                 path.display()
             );
+        }
+        Ok(())
+    }
+
+    fn print_diff(&self, number: Option<usize>) -> Result<()> {
+        let finished = self.checkpoints.len() - usize::from(self.after_failure.is_none());
+        if finished == 0 {
+            bail!("no step has run yet");
+        }
+        let number = number.unwrap_or_else(|| finished.min(self.next + 1));
+        if number == 0 || number > finished {
+            bail!("choose a step from 1 to {finished}");
+        }
+
+        let before = &self.checkpoints[number - 1];
+        let Some(after) = self.checkpoints.get(number).or(self.after_failure.as_ref()) else {
+            bail!("step {number} has not run yet");
+        };
+        let files = before.files.changes(&after.files);
+        let old = self.session.variables(&before.state)?;
+        let new = self.session.variables(&after.state)?;
+
+        eprintln!(
+            "{STEP}step {number}/{}{STEP:#} {TITLE}{}{TITLE:#}",
+            self.steps.len(),
+            self.steps[number - 1].title
+        );
+        let has_files = !files.is_empty();
+        diff::print_files(files.into_iter());
+        if !diff::print_variables(&old, &new) && !has_files {
+            eprintln!("  {MUTED}no files or variables changed{MUTED:#}");
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, Metadata};
-use std::io::ErrorKind;
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +9,7 @@ use anstream::eprintln;
 use anyhow::{Context, Result, bail};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
+use crate::diff::Change;
 use crate::style::NOTICE;
 
 const STORE_DIR: &str = ".steprewind";
@@ -37,6 +38,34 @@ struct Entry {
     blob: Option<PathBuf>,
 }
 
+impl Entry {
+    fn differs_from(&self, other: &Self) -> bool {
+        if self.kind == other.kind {
+            return false;
+        }
+        let (
+            Kind::File { len, readonly, .. },
+            Kind::File {
+                len: other_len,
+                readonly: other_readonly,
+                ..
+            },
+        ) = (&self.kind, &other.kind)
+        else {
+            return true;
+        };
+        if len != other_len || readonly != other_readonly {
+            return true;
+        }
+        match (&self.blob, &other.blob) {
+            (Some(blob), Some(other_blob)) => {
+                blob != other_blob && !has_same_bytes(blob, other_blob).unwrap_or(false)
+            }
+            _ => true,
+        }
+    }
+}
+
 type Tree = BTreeMap<PathBuf, Entry>;
 
 #[derive(Clone, Default)]
@@ -51,6 +80,31 @@ impl Snapshot {
 
     pub fn size(&self) -> u64 {
         self.files().sum()
+    }
+
+    pub fn changes<'a>(&'a self, after: &'a Self) -> Vec<(Change, &'a Path)> {
+        let paths: BTreeSet<&PathBuf> = self.tree.keys().chain(after.tree.keys()).collect();
+        let mut changes: Vec<(Change, &Path)> = Vec::new();
+        for path in paths.into_iter().rev() {
+            let (old, new) = (self.tree.get(path), after.tree.get(path));
+            if let (Some(old), Some(new)) = (old, new)
+                && !old.differs_from(new)
+            {
+                continue;
+            }
+            let Some(change) = Change::between(old, new) else {
+                continue;
+            };
+            let is_dir = new.or(old).is_some_and(|entry| entry.kind == Kind::Dir);
+            let holds_last = changes
+                .last()
+                .is_some_and(|(_, last)| last.starts_with(path));
+            if !is_dir || !holds_last {
+                changes.push((change, path));
+            }
+        }
+        changes.reverse();
+        changes
     }
 
     fn files(&self) -> impl Iterator<Item = u64> {
@@ -130,7 +184,7 @@ impl Workspace {
         Ok(Snapshot { tree })
     }
 
-    pub fn mark(&mut self) -> Result<()> {
+    pub fn mark(&mut self) -> Result<Snapshot> {
         let mut tree = self.scan()?;
         for (path, entry) in &mut tree {
             if let Some(old) = self.latest.get(path)
@@ -139,8 +193,8 @@ impl Workspace {
                 entry.blob.clone_from(&old.blob);
             }
         }
-        self.latest = tree;
-        Ok(())
+        self.latest = tree.clone();
+        Ok(Snapshot { tree })
     }
 
     pub fn adopt_edits<'a>(
@@ -505,6 +559,23 @@ fn read_kind(path: &Path) -> std::io::Result<Option<Kind>> {
         return Ok(None);
     };
     Ok(Some(kind))
+}
+
+fn has_same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
+    let mut left = BufReader::new(File::open(left)?);
+    let mut right = BufReader::new(File::open(right)?);
+    loop {
+        let (a, b) = (left.fill_buf()?, right.fill_buf()?);
+        let len = a.len().min(b.len());
+        if len == 0 {
+            return Ok(a.is_empty() && b.is_empty());
+        }
+        if a[..len] != b[..len] {
+            return Ok(false);
+        }
+        left.consume(len);
+        right.consume(len);
+    }
 }
 
 fn has_same_content(left: &Kind, right: &Kind) -> bool {

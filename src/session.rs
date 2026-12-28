@@ -1,15 +1,18 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::process::Stdio;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
 
+use crate::diff::Variables;
 use crate::parser::{Script, Step, forward_slashes};
 use crate::shell::Shell;
 
 const PRELUDE: &str = include_str!("scripts/prelude.sh");
 const EPILOGUE: &str = include_str!("scripts/epilogue.sh");
+const VARIABLES: &str = include_str!("scripts/variables.sh");
 const LAUNCHER: &str = r#"__sr_dir=$1; shift; . "$__sr_dir/prelude.sh"; . "$__sr_dir/$__sr_file""#;
 const STEP_FOOTER: &str =
     r#"{ __sr_status=$? __sr_exited=0; . "$__sr_dir/epilogue.sh"; } 2>/dev/null"#;
@@ -72,6 +75,41 @@ impl<'a> Session<'a> {
             None => {}
         }
         Ok(())
+    }
+
+    pub fn variables(&self, state: &ShellState) -> Result<Variables> {
+        fs::write(self.dir.path().join("variables.sh"), VARIABLES)?;
+        fs::write(self.dir.path().join("saved.sh"), &state.variables)?;
+        let mode = if state.options.is_some() {
+            "replace"
+        } else {
+            "inherit"
+        };
+        let dir = forward_slashes(self.dir.path());
+        let output = self
+            .shell
+            .command()
+            .args(["--noprofile", "--norc"])
+            .arg(format!("{dir}/variables.sh"))
+            .arg(format!("{dir}/saved.sh"))
+            .arg(mode)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .context("cannot start bash")?;
+        if !output.status.success() {
+            bail!("cannot read the saved variables");
+        }
+        let output = String::from_utf8_lossy(&output.stdout);
+        let fields: Vec<&str> = output.split('\0').collect();
+        Ok(fields
+            .as_chunks()
+            .0
+            .iter()
+            .map(|[name, declaration]: &[&str; 2]| {
+                ((*name).to_owned(), declaration.trim_end().to_owned())
+            })
+            .collect())
     }
 
     pub fn run_step(&self, step: &Step) -> Result<Outcome> {
@@ -140,7 +178,7 @@ fn parse_result(result: &str) -> Result<Outcome> {
             code,
             failed: failed == 1 && code != 0,
         }),
-        _ => anyhow::bail!("unexpected step result: {result}"),
+        _ => bail!("unexpected step result: {result}"),
     }
 }
 
