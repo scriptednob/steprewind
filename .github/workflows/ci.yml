@@ -25,6 +25,13 @@ jobs:
           components: rustfmt
       - run: cargo fmt --check
 
+  minimum-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - run: cargo check --locked
+
   test:
     strategy:
       fail-fast: false
