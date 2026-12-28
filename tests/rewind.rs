@@ -1,0 +1,389 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+use tempfile::TempDir;
+
+struct Run {
+    dir: TempDir,
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stderr: BufReader<std::process::ChildStderr>,
+}
+
+impl Run {
+    fn start(files: &[(&str, &str)], source: &str) -> Self {
+        Self::start_with_editor(files, source, "")
+    }
+
+    fn start_with_editor(files: &[(&str, &str)], source: &str, editor: &str) -> Self {
+        let dir = TempDir::new().unwrap();
+        for (path, content) in files {
+            let path = dir.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        fs::write(dir.path().join("script.sh"), source).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+            .args(["run", "script.sh"])
+            .env_remove("VISUAL")
+            .env("EDITOR", editor)
+            .current_dir(dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut run = Self {
+            stdin: child.stdin.take(),
+            stderr: BufReader::new(child.stderr.take().unwrap()),
+            child,
+            dir,
+        };
+        run.wait_for_prompt();
+        run
+    }
+
+    fn wait_for_prompt(&mut self) -> String {
+        let mut output = Vec::new();
+        while !output.ends_with(b")> ") {
+            if self.stderr.read_until(b' ', &mut output).unwrap() == 0 {
+                panic!("no prompt: {}", String::from_utf8_lossy(&output));
+            }
+        }
+        String::from_utf8(output).unwrap()
+    }
+
+    fn send(&mut self, command: &str) {
+        writeln!(self.stdin.as_mut().unwrap(), "{command}").unwrap();
+    }
+
+    fn command(&mut self, command: &str) -> String {
+        self.send(command);
+        self.wait_for_prompt()
+    }
+
+    fn finish(mut self, command: &str) -> (i32, String, TempDir) {
+        self.send(command);
+        self.close()
+    }
+
+    fn close(mut self) -> (i32, String, TempDir) {
+        self.stdin.take();
+        let mut output = String::new();
+        self.stderr.read_to_string(&mut output).unwrap();
+        let code = self.child.wait().unwrap().code().unwrap();
+        (code, output, self.dir)
+    }
+
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path().join(path)).unwrap()
+    }
+}
+
+#[test]
+fn restores_changed_created_and_deleted_files() {
+    let mut run = Run::start(
+        &[
+            ("data/a.txt", "one\n"),
+            ("data/b.txt", "keep\n"),
+            ("old/deep/c.txt", "c\n"),
+        ],
+        "echo two >> data/a.txt\nrm -r old\nmkdir -p new/deep\necho x > new/deep/x\nfalse\n",
+    );
+    let modified = fs::metadata(run.path().join("data/b.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(run.read("data/a.txt"), "one\ntwo\n");
+    run.command(":rewind 1");
+    assert_eq!(run.read("data/a.txt"), "one\n");
+    assert_eq!(run.read("old/deep/c.txt"), "c\n");
+    assert!(!run.path().join("new").exists());
+    assert_eq!(
+        fs::metadata(run.path().join("data/b.txt"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        modified
+    );
+}
+
+#[test]
+fn survives_in_place_writes_of_the_same_size() {
+    let mut run = Run::start(
+        &[("data.bin", "aaaa")],
+        "printf b | dd of=data.bin bs=1 seek=1 conv=notrunc 2>/dev/null\nprintf c | dd of=data.bin bs=1 seek=2 conv=notrunc 2>/dev/null\nfalse\n",
+    );
+    assert_eq!(run.read("data.bin"), "abca");
+    run.command(":rewind 2");
+    assert_eq!(run.read("data.bin"), "abaa");
+    run.command(":rewind 1");
+    assert_eq!(run.read("data.bin"), "aaaa");
+}
+
+#[test]
+fn restores_modified_times() {
+    let mut run = Run::start(&[("a", "1")], "sleep 0.1\necho 2 > a\nfalse\n");
+    let changed = fs::metadata(run.path().join("a"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    run.command(":rewind 1");
+    let restored = fs::metadata(run.path().join("a"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    let script = fs::metadata(run.path().join("script.sh"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert!(restored < changed);
+    assert!(restored <= script);
+}
+
+#[test]
+fn restores_variables_and_reruns_from_there() {
+    let mut run = Run::start(
+        &[],
+        "count=1\ncount=$((count + 1))\necho \"$count\" >> log\n[ -f ready ]\necho \"done $count\" >> log\n",
+    );
+    run.command(":rewind 2");
+    assert!(!run.path().join("log").exists());
+    run.command(":continue");
+    assert_eq!(run.read("log"), "2\n");
+    fs::write(run.path().join("ready"), "").unwrap();
+    let (code, output, dir) = run.finish(":retry");
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("keeping your change to ready"), "{output}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("log")).unwrap(),
+        "2\ndone 2\n"
+    );
+    assert!(!dir.path().join(".steprewind").exists());
+}
+
+#[test]
+fn keeps_edits_made_while_paused() {
+    let mut run = Run::start(
+        &[("config", "old"), ("unused", "x")],
+        "mkdir out\necho 1 > out/log\ngrep -q new config\necho 2 > out/log\nfalse\n",
+    );
+    fs::write(run.path().join("config"), "new").unwrap();
+    fs::write(run.path().join("out/notes"), "mine").unwrap();
+    fs::remove_file(run.path().join("unused")).unwrap();
+    run.command(":retry");
+    assert_eq!(run.read("out/log"), "2\n");
+    run.command(":rewind 1");
+    assert_eq!(run.read("config"), "new");
+    assert_eq!(run.read("out/notes"), "mine");
+    assert!(!run.path().join("out/log").exists());
+    assert!(!run.path().join("unused").exists());
+}
+
+#[test]
+fn leaves_ignored_files_alone() {
+    let mut run = Run::start(
+        &[(".steprewindignore", "cache/\n"), ("cache/a", "1")],
+        "echo 2 > cache/a\nmkdir -p out/cache\necho 3 > out/cache/b\nfalse\n",
+    );
+    run.command(":rewind 1");
+    assert_eq!(run.read("cache/a"), "2\n");
+    assert_eq!(run.read("out/cache/b"), "3\n");
+}
+
+#[test]
+fn restores_read_only_files() {
+    let mut run = Run::start(
+        &[("a", "1")],
+        "chmod a-w a\nchmod u+w a\nrm a\necho new > a\nchmod a-w a\necho b > b\nchmod a-w b\nfalse\n",
+    );
+    run.command(":rewind 2");
+    assert_eq!(run.read("a"), "1");
+    assert!(
+        fs::metadata(run.path().join("a"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert!(!run.path().join("b").exists());
+    run.command(":rewind 1");
+    assert!(
+        !fs::metadata(run.path().join("a"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    let (_, output, dir) = run.finish(":quit");
+    assert!(!dir.path().join(".steprewind").exists(), "{output}");
+}
+
+#[cfg(windows)]
+#[test]
+fn changes_nothing_when_a_file_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let mut run = Run::start(&[("a", "1"), ("b", "1")], "echo 2 > a\necho 2 > b\nfalse\n");
+    let lock = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(run.path().join("b"))
+        .unwrap();
+    let output = run.command(":rewind 1");
+    assert!(output.contains("in use by another program"), "{output}");
+    assert_eq!(run.read("a"), "2\n");
+    drop(lock);
+    run.command(":rewind 1");
+    assert_eq!(run.read("a"), "1");
+    assert_eq!(run.read("b"), "1");
+}
+
+#[test]
+fn continue_skips_the_failed_step() {
+    let run = Run::start(&[], "echo 1 > a\nfalse\necho 2 > b\n");
+    let (code, _, dir) = run.finish(":continue");
+    assert_eq!(code, 0);
+    assert!(dir.path().join("a").exists() && dir.path().join("b").exists());
+}
+
+#[test]
+fn rejects_steps_that_have_not_run() {
+    let mut run = Run::start(&[], "true\nfalse\ntrue\n");
+    assert!(
+        run.command(":rewind 3")
+            .contains("choose a step from 1 to 2")
+    );
+    assert!(
+        run.command(":rewind 0")
+            .contains("choose a step from 1 to 2")
+    );
+}
+
+#[test]
+fn removes_snapshots_left_by_a_killed_run() {
+    let mut run = Run::start(&[("a", "1")], "false\n");
+    run.child.kill().unwrap();
+    run.child.wait().unwrap();
+    assert!(run.path().join(".steprewind").exists());
+    let status = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+        .args(["run", "script.sh"])
+        .current_dir(run.path())
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(1));
+    assert!(!run.path().join(".steprewind").exists());
+}
+
+#[test]
+fn refuses_to_snapshot_the_home_folder() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("script.sh"), "true\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+        .args(["run", "--workspace"])
+        .arg(std::env::home_dir().unwrap())
+        .arg("script.sh")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn edits_a_step_and_saves_it() {
+    let mut run = Run::start(
+        &[],
+        "name=world\r\n# greet\r\ngrep missing \"$name\"\r\necho end >> log\r\n",
+    );
+    run.send(":edit");
+    run.send("echo \"hi $name\" >> log");
+    let (code, output, dir) = run.finish("y");
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("saved script.sh"), "{output}");
+    let read = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
+    assert_eq!(read("log"), "hi world\nend\n");
+    assert_eq!(
+        read("script.sh"),
+        "name=world\r\n# greet\r\necho \"hi $name\" >> log\r\necho end >> log\r\n"
+    );
+}
+
+fn script_after_edit(answer: Option<&str>) -> String {
+    let mut run = Run::start(&[], "false\necho end\n");
+    run.send(":e");
+    run.send("true");
+    if let Some(answer) = answer {
+        run.send(answer);
+    }
+    let (code, _, dir) = run.close();
+    assert_eq!(code, 0);
+    fs::read_to_string(dir.path().join("script.sh")).unwrap()
+}
+
+#[test]
+fn saves_edits_unless_declined() {
+    assert_eq!(script_after_edit(Some("")), "true\necho end\n");
+    assert_eq!(script_after_edit(Some("n")), "false\necho end\n");
+}
+
+#[test]
+fn does_not_save_edits_when_input_ends() {
+    assert_eq!(script_after_edit(None), "false\necho end\n");
+}
+
+#[test]
+fn accepts_short_commands() {
+    let mut run = Run::start(&[], "echo 1 >> log\n[ -f ready ]\necho 2 >> log\n");
+    assert!(run.command(":s").contains("line 3"));
+    assert!(run.command(":h").contains(":rewind <n>"));
+    run.command(":rw 1");
+    assert!(!run.path().join("log").exists());
+    run.command(":c");
+    run.command(":r");
+    assert_eq!(run.read("log"), "1\n");
+    assert_eq!(run.finish(":q").0, 1);
+}
+
+#[test]
+fn does_not_overwrite_a_script_changed_during_the_run() {
+    let mut run = Run::start(&[], "false\n");
+    fs::write(run.path().join("script.sh"), "echo mine\n").unwrap();
+    run.send(":edit");
+    run.send("true");
+    let (_, output, dir) = run.finish("y");
+    assert!(output.contains("changed during the run"), "{output}");
+    let script = fs::read_to_string(dir.path().join("script.sh")).unwrap();
+    assert_eq!(script, "echo mine\n");
+}
+
+#[test]
+fn rejects_edits_with_syntax_errors() {
+    let mut run = Run::start(&[], "false\n");
+    run.send(":edit");
+    let output = run.command("if true; then");
+    assert!(output.contains("syntax error"), "{output}");
+    let (code, output, _) = run.finish("q");
+    assert_eq!(code, 1);
+    assert!(!output.contains("save to"), "{output}");
+}
+
+#[test]
+fn edits_blocks_in_the_chosen_editor() {
+    let mut run = Run::start_with_editor(
+        &[],
+        "for i in 1 2; do\n  echo $i >> log\n  flase\ndone\necho end >> log\n",
+        "sed -i s/flase/true/",
+    );
+    run.send(":edit");
+    let (code, output, dir) = run.finish("yes");
+    assert_eq!(code, 0, "{output}");
+    let read = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
+    assert_eq!(read("log"), "1\n2\nend\n");
+    assert!(read("script.sh").contains("\n  true\ndone\n"));
+}

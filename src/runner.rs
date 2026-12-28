@@ -1,0 +1,264 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::Instant;
+
+use anyhow::Result;
+
+use crate::editor;
+use crate::parser::{Script, Step, check_syntax};
+use crate::prompt::{Action, Prompt};
+use crate::session::{Outcome, Session, ShellState};
+use crate::shell::Shell;
+use crate::snapshot::{Snapshot, Workspace};
+
+struct Checkpoint {
+    files: Snapshot,
+    state: ShellState,
+}
+
+struct Runner<'a> {
+    shell: &'a Shell,
+    script: &'a Script,
+    steps: Vec<Step>,
+    edited: BTreeSet<usize>,
+    prompt: Prompt,
+    session: Session<'a>,
+    workspace: Option<Workspace>,
+    checkpoints: Vec<Checkpoint>,
+    next: usize,
+}
+
+pub fn run(
+    shell: &Shell,
+    script: &Script,
+    args: &[String],
+    workspace: Option<&Path>,
+) -> Result<i32> {
+    let mut runner = Runner {
+        shell,
+        script,
+        steps: script.steps.clone(),
+        edited: BTreeSet::new(),
+        prompt: Prompt::new()?,
+        session: Session::new(shell, script, args)?,
+        workspace: workspace.map(Workspace::open).transpose()?,
+        checkpoints: Vec::new(),
+        next: 0,
+    };
+    let code = runner.run()?;
+    runner.offer_to_save()?;
+    Ok(code)
+}
+
+impl Runner<'_> {
+    fn run(&mut self) -> Result<i32> {
+        let total = self.steps.len();
+        let mut last_code = 0;
+
+        while let Some(step) = self.steps.get(self.next).cloned() {
+            self.save_checkpoint()?;
+            eprintln!("[{}/{total}] {}", step.index, step.title);
+            let started = Instant::now();
+            let outcome = self.session.run_step(&step)?;
+            let elapsed = started.elapsed().as_secs_f64();
+
+            let (code, stopped) = match outcome {
+                Outcome::Completed { code, failed } => (code, failed),
+                Outcome::Exited { code } | Outcome::Replaced { code } => (code, true),
+            };
+            last_code = code;
+            if !stopped {
+                self.next += 1;
+                continue;
+            }
+
+            if code != 0 {
+                eprintln!(
+                    "\nstep {}/{total} failed with exit code {code} after {elapsed:.1}s",
+                    step.index
+                );
+                eprintln!("  {}:{}: {}", self.script.name, step.line, step.title);
+                if self.pause()? {
+                    continue;
+                }
+            }
+            return match outcome {
+                Outcome::Replaced { .. } => Ok(code),
+                _ => self.session.run_exit_trap(code),
+            };
+        }
+
+        self.session.run_exit_trap(last_code)
+    }
+
+    fn save_checkpoint(&mut self) -> Result<()> {
+        let Some(workspace) = &mut self.workspace else {
+            return Ok(());
+        };
+        let started = Instant::now();
+        let files = workspace.save()?;
+        if self.checkpoints.is_empty() {
+            eprintln!(
+                "saved {} files ({:.1} MB) from {} in {:.1}s",
+                files.file_count(),
+                files.size() as f64 / 1e6,
+                workspace.root().display(),
+                started.elapsed().as_secs_f64()
+            );
+        }
+        self.checkpoints.truncate(self.next);
+        self.checkpoints.push(Checkpoint {
+            files,
+            state: self.session.state()?,
+        });
+        Ok(())
+    }
+
+    fn pause(&mut self) -> Result<bool> {
+        let Some(workspace) = &mut self.workspace else {
+            return Ok(false);
+        };
+        workspace.mark()?;
+        eprintln!("type :help to see what you can do");
+
+        let mut has_failed = true;
+        loop {
+            match self.prompt.read_action(self.next + 1)? {
+                Action::Steps => self.print_steps(),
+                Action::Rewind(number) => {
+                    if self.try_rewind(number) {
+                        has_failed = false;
+                    }
+                }
+                Action::Retry => {
+                    if self.try_rewind(self.next + 1) {
+                        return Ok(true);
+                    }
+                }
+                Action::Edit => {
+                    if self.edit_step()? && self.try_rewind(self.next + 1) {
+                        return Ok(true);
+                    }
+                }
+                Action::Continue => {
+                    self.keep_edits()?;
+                    if has_failed {
+                        self.next += 1;
+                    }
+                    return Ok(true);
+                }
+                Action::Quit => return Ok(false),
+            }
+        }
+    }
+
+    fn edit_step(&mut self) -> Result<bool> {
+        let step = &mut self.steps[self.next];
+        let command = step.command();
+        let edited = if command.contains('\n') {
+            editor::edit(self.shell, &mut self.prompt, &command)
+        } else {
+            self.prompt.edit_line(&command)
+        };
+        let edited = match edited {
+            Ok(edited) => edited,
+            Err(error) => {
+                eprintln!("{error:#}");
+                return Ok(false);
+            }
+        };
+        let edited = edited.trim_end();
+        if edited.trim().is_empty() || edited == command {
+            eprintln!("step {} was not changed", step.index);
+            return Ok(false);
+        }
+        if let Err(error) = check_syntax(self.shell, &self.script.file_name, edited) {
+            eprintln!("{error:#}, step {} was not changed", step.index);
+            return Ok(false);
+        }
+        step.set_command(edited);
+        self.edited.insert(self.next);
+        Ok(true)
+    }
+
+    fn offer_to_save(&mut self) -> Result<()> {
+        if self.edited.is_empty() {
+            return Ok(());
+        }
+        let steps: Vec<Step> = self
+            .edited
+            .iter()
+            .map(|&position| self.steps[position].clone())
+            .collect();
+        eprintln!("\nyou edited:");
+        for step in &steps {
+            eprintln!("  line {}: {}", step.line, step.title);
+        }
+        if !self
+            .prompt
+            .confirm(&format!("save to {}?", self.script.name))?
+        {
+            return Ok(());
+        }
+        match self.script.write_commands(&steps) {
+            Ok(()) => eprintln!("saved {}", self.script.name),
+            Err(error) => eprintln!("{error:#}"),
+        }
+        Ok(())
+    }
+
+    fn try_rewind(&mut self, number: usize) -> bool {
+        match self.rewind(number) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("{error:#}");
+                false
+            }
+        }
+    }
+
+    fn rewind(&mut self, number: usize) -> Result<()> {
+        if number == 0 || number > self.checkpoints.len() {
+            anyhow::bail!("choose a step from 1 to {}", self.checkpoints.len());
+        }
+        self.keep_edits()?;
+        let Some(workspace) = &mut self.workspace else {
+            anyhow::bail!("snapshots are turned off");
+        };
+
+        let started = Instant::now();
+        let checkpoint = &self.checkpoints[number - 1];
+        let changed = workspace.restore(&checkpoint.files)?;
+        self.session.restore_state(&checkpoint.state)?;
+        self.next = number - 1;
+        eprintln!(
+            "back to before step {number}, {changed} paths restored in {:.1}s",
+            started.elapsed().as_secs_f64()
+        );
+        Ok(())
+    }
+
+    fn keep_edits(&mut self) -> Result<()> {
+        let Some(workspace) = &mut self.workspace else {
+            return Ok(());
+        };
+        let snapshots = self
+            .checkpoints
+            .iter_mut()
+            .map(|checkpoint| &mut checkpoint.files);
+        for path in workspace.adopt_edits(snapshots)? {
+            eprintln!("keeping your change to {}", path.display());
+        }
+        Ok(())
+    }
+
+    fn print_steps(&self) {
+        for (position, step) in self.steps.iter().enumerate() {
+            let marker = if position == self.next { '>' } else { ' ' };
+            eprintln!(
+                "{marker}{:>3}  line {:<4} {}",
+                step.index, step.line, step.title
+            );
+        }
+    }
+}
