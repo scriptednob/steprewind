@@ -76,14 +76,9 @@ jobs:
       - name: check that snapshots share disk space
         run: cargo test --locked --test clone -- --ignored --nocapture
 
-  apple-silicon:
-    runs-on: macos-15-intel
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked --target aarch64-apple-darwin
-      - run: file target/aarch64-apple-darwin/release/steprewind | tee /dev/stderr | grep -q arm64
+      - name: build for apple silicon
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add aarch64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          file target/aarch64-apple-darwin/release/steprewind | tee /dev/stderr | grep -q arm64
