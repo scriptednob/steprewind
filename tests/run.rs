@@ -38,9 +38,20 @@ fn assert_stdout(source: &str, expected: &str) {
 #[test]
 fn keeps_variables() {
     assert_stdout(
-        "plain=1.2\nexport shared='a b'\nlist=(one 'two three')\ndeclare -A map=([key]=value)\nreadonly fixed=5\nmultiline=$'x\\ny'\necho \"$plain|$shared|${list[1]}|${map[key]}|$fixed|$multiline\"\nbash -c 'echo \"$shared|$plain\"'\n",
-        "1.2|a b|two three|value|5|x\ny\na b|\n",
+        "plain=1.2\nexport shared='a b'\nlist=(one 'two three')\nreadonly fixed=5\nmultiline=$'x\\ny'\necho \"$plain|$shared|${list[1]}|$fixed|$multiline\"\nbash -c 'echo \"$shared|$plain\"'\n",
+        "1.2|a b|two three|5|x\ny\na b|\n",
     );
+}
+
+#[test]
+fn keeps_associative_arrays() {
+    let supported = run("(declare -A map) 2>/dev/null || exit 9\n").0 == 0;
+    if supported {
+        assert_stdout(
+            "declare -A map=([key]='a b')\ntrue\necho \"${map[key]}\"\n",
+            "a b\n",
+        );
+    }
 }
 
 #[test]

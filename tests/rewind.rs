@@ -48,9 +48,8 @@ impl Run {
     fn wait_for_prompt(&mut self) -> String {
         let mut output = Vec::new();
         while !output.ends_with(b")> ") {
-            if self.stderr.read_until(b' ', &mut output).unwrap() == 0 {
-                panic!("no prompt: {}", String::from_utf8_lossy(&output));
-            }
+            let read = self.stderr.read_until(b' ', &mut output).unwrap();
+            assert!(read > 0, "no prompt: {}", String::from_utf8_lossy(&output));
         }
         String::from_utf8(output).unwrap()
     }
@@ -378,7 +377,7 @@ fn edits_blocks_in_the_chosen_editor() {
     let mut run = Run::start_with_editor(
         &[],
         "for i in 1 2; do\n  echo $i >> log\n  flase\ndone\necho end >> log\n",
-        "sed -i s/flase/true/",
+        "perl -pi -e s/flase/true/",
     );
     run.send(":edit");
     let (code, output, dir) = run.finish("yes");
