@@ -5,8 +5,11 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use anstream::eprintln;
 use anyhow::{Context, Result, bail};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
+use crate::style::NOTICE;
 
 const STORE_DIR: &str = ".steprewind";
 const IGNORE_FILE: &str = ".steprewindignore";
@@ -372,7 +375,7 @@ impl Workspace {
                 Err(error) => {
                     if self.unsaved.insert(path.clone()) {
                         eprintln!(
-                            "warning: cannot save {}, it will not be rewound: {error}",
+                            "{NOTICE}warning:{NOTICE:#} cannot save {}, it will not be rewound: {error}",
                             path.display()
                         );
                     }
@@ -413,7 +416,10 @@ impl Workspace {
             (Kind::File { .. }, None) => {}
             (Kind::Link { target, is_dir }, _) => {
                 if let Err(error) = create_link(target, &full_path, *is_dir) {
-                    eprintln!("warning: cannot restore link {}: {error}", path.display());
+                    eprintln!(
+                        "{NOTICE}warning:{NOTICE:#} cannot restore link {}: {error}",
+                        path.display()
+                    );
                 }
             }
         }
@@ -451,7 +457,10 @@ impl Drop for Store {
     fn drop(&mut self) {
         self.lock.take();
         if let Err(error) = fs::remove_dir_all(&self.path) {
-            eprintln!("warning: cannot remove {}: {error}", self.path.display());
+            eprintln!(
+                "{NOTICE}warning:{NOTICE:#} cannot remove {}: {error}",
+                self.path.display()
+            );
             return;
         }
         let is_last = fs::read_dir(&self.base).is_ok_and(|entries| entries.count() == 1);

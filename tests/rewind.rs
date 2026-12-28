@@ -245,8 +245,9 @@ fn changes_nothing_when_a_file_is_locked() {
 #[test]
 fn continue_skips_the_failed_step() {
     let run = Run::start(&[], "echo 1 > a\nfalse\necho 2 > b\n");
-    let (code, _, dir) = run.finish(":continue");
+    let (code, output, dir) = run.finish(":continue");
     assert_eq!(code, 0);
+    assert!(output.contains("1 failed and skipped"), "{output}");
     assert!(dir.path().join("a").exists() && dir.path().join("b").exists());
 }
 
@@ -385,4 +386,12 @@ fn edits_blocks_in_the_chosen_editor() {
     let read = |path: &str| fs::read_to_string(dir.path().join(path)).unwrap();
     assert_eq!(read("log"), "1\n2\nend\n");
     assert!(read("script.sh").contains("\n  true\ndone\n"));
+}
+
+#[test]
+fn prints_no_colour_when_piped() {
+    let mut run = Run::start(&[], "false\n");
+    let output = run.command(":help") + &run.command(":steps") + &run.command(":rewind 1");
+    let (_, rest, _) = run.finish(":continue");
+    assert!(!(output + &rest).contains('\u{1b}'));
 }

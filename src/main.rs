@@ -5,15 +5,18 @@ mod runner;
 mod session;
 mod shell;
 mod snapshot;
+mod style;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anstream::{eprintln, println};
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 
 use crate::parser::Script;
 use crate::shell::Shell;
+use crate::style::{FAILURE, MUTED, STEP};
 
 #[derive(Parser)]
 #[command(version)]
@@ -56,7 +59,10 @@ fn run(cli: Cli) -> Result<i32> {
         Command::Steps { script } => {
             let script = Script::load(&shell, &script)?;
             for step in &script.steps {
-                println!("{:>3}  line {:<4} {}", step.index, step.line, step.title);
+                println!(
+                    "{STEP}{:>3}{STEP:#}  {MUTED}line {:<4}{MUTED:#} {}",
+                    step.index, step.line, step.title
+                );
             }
             Ok(0)
         }
@@ -67,7 +73,7 @@ fn main() -> ExitCode {
     match run(Cli::parse()) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(error) => {
-            eprintln!("steprewind: {error:#}");
+            eprintln!("{FAILURE}steprewind:{FAILURE:#} {error:#}");
             ExitCode::from(2)
         }
     }

@@ -8,6 +8,8 @@ repository = "https://github.com/scriptednob/steprewind"
 publish = false
 
 [dependencies]
+anstream = "1"
+anstyle = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"

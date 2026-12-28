@@ -1,8 +1,12 @@
 use std::io::{self, IsTerminal, Write};
 
+use anstream::{eprint, eprintln};
+use anstyle::Style;
 use anyhow::Result;
 use rustyline::DefaultEditor;
 use rustyline::error::ReadlineError;
+
+use crate::style::{NOTICE, QUESTION, STEP};
 
 pub enum Action {
     Steps,
@@ -13,13 +17,23 @@ pub enum Action {
     Quit,
 }
 
-const HELP: &str = "  :s,  :steps       list the steps
-  :rw, :rewind <n>  restore files and variables to before step n
-  :r,  :retry       rewind the current step and run it again
-  :e,  :edit        change the current step, then rewind it and run it
-  :c,  :continue    run from the current position
-  :q,  :quit        stop and leave the files as they are
-  :h,  :help        show this list";
+const HELP: [(&str, &str, &str); 7] = [
+    (":s", ":steps", "list the steps"),
+    (
+        ":rw",
+        ":rewind <n>",
+        "restore files and variables to before step n",
+    ),
+    (":r", ":retry", "rewind the current step and run it again"),
+    (
+        ":e",
+        ":edit",
+        "change the current step, then rewind it and run it",
+    ),
+    (":c", ":continue", "run from the current position"),
+    (":q", ":quit", "stop and leave the files as they are"),
+    (":h", ":help", "show this list"),
+];
 
 enum Input {
     Line(String),
@@ -40,10 +54,10 @@ impl Prompt {
 
     pub fn read_action(&mut self, step: usize) -> Result<Action> {
         loop {
-            let line = match self.read(&format!("steprewind({step})> "), "")? {
+            let line = match self.read(&format!("steprewind({step})> "), STEP, "")? {
                 Input::Line(line) => line,
                 Input::Interrupted => {
-                    eprintln!("type :quit to stop");
+                    eprintln!("{NOTICE}type :quit to stop{NOTICE:#}");
                     continue;
                 }
                 Input::End => return Ok(Action::Quit),
@@ -62,28 +76,28 @@ impl Prompt {
                 ("steps" | "s", []) => return Ok(Action::Steps),
                 ("rewind" | "rw", [number]) => match number.parse() {
                     Ok(number) => return Ok(Action::Rewind(number)),
-                    Err(_) => eprintln!("usage: :rewind <n>"),
+                    Err(_) => eprintln!("{NOTICE}usage: :rewind <n>{NOTICE:#}"),
                 },
-                ("rewind" | "rw", _) => eprintln!("usage: :rewind <n>"),
+                ("rewind" | "rw", _) => eprintln!("{NOTICE}usage: :rewind <n>{NOTICE:#}"),
                 ("retry" | "r", []) => return Ok(Action::Retry),
                 ("edit" | "e", []) => return Ok(Action::Edit),
                 ("continue" | "c", []) => return Ok(Action::Continue),
                 ("quit" | "q", []) => return Ok(Action::Quit),
-                ("help" | "h", []) => eprintln!("{HELP}"),
-                _ => eprintln!("unknown command, type :help"),
+                ("help" | "h", []) => print_help(),
+                _ => eprintln!("{NOTICE}unknown command, type :help{NOTICE:#}"),
             }
         }
     }
 
     pub fn edit_line(&mut self, text: &str) -> Result<String> {
-        match self.read("edit> ", text)? {
+        match self.read("edit> ", QUESTION, text)? {
             Input::Line(line) => Ok(line),
             Input::Interrupted | Input::End => Ok(text.to_owned()),
         }
     }
 
     pub fn confirm(&mut self, question: &str) -> Result<bool> {
-        match self.read(&format!("{question} [Y/n] "), "")? {
+        match self.read(&format!("{question} [Y/n] "), QUESTION, "")? {
             Input::Line(line) => {
                 let answer = line.trim().to_lowercase();
                 Ok(matches!(answer.as_str(), "" | "y" | "yes"))
@@ -93,14 +107,15 @@ impl Prompt {
     }
 
     pub fn wait_for_enter(&mut self, message: &str) -> Result<bool> {
-        Ok(matches!(self.read(message, "")?, Input::Line(_)))
+        Ok(matches!(self.read(message, QUESTION, "")?, Input::Line(_)))
     }
 
-    fn read(&mut self, prompt: &str, initial: &str) -> Result<Input> {
+    fn read(&mut self, prompt: &str, style: Style, initial: &str) -> Result<Input> {
         let Some(editor) = &mut self.editor else {
-            return read_plain(prompt);
+            return read_plain(prompt, style);
         };
-        match editor.readline_with_initial(prompt, (initial, "")) {
+        let styled = format!("{style}{prompt}{style:#}");
+        match editor.readline_with_initial(&(prompt, styled), (initial, "")) {
             Ok(line) => Ok(Input::Line(line)),
             Err(ReadlineError::Interrupted) => Ok(Input::Interrupted),
             Err(ReadlineError::Eof) => Ok(Input::End),
@@ -109,8 +124,15 @@ impl Prompt {
     }
 }
 
-fn read_plain(prompt: &str) -> Result<Input> {
-    eprint!("{prompt}");
+fn print_help() {
+    for (short, long, description) in HELP {
+        let short = format!("{short},");
+        eprintln!("  {STEP}{short:<4} {long:<11}{STEP:#}  {description}");
+    }
+}
+
+fn read_plain(prompt: &str, style: Style) -> Result<Input> {
+    eprint!("{style}{prompt}{style:#}");
     io::stderr().flush()?;
     let mut line = String::new();
     if io::stdin().read_line(&mut line)? == 0 {
