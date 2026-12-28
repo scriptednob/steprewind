@@ -29,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, macos-15-intel, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -40,3 +40,50 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
+
+      - name: mount btrfs
+        if: runner.os == 'Linux'
+        run: |
+          truncate -s 2G "$RUNNER_TEMP/btrfs.img"
+          mkfs.btrfs -q "$RUNNER_TEMP/btrfs.img"
+          sudo mkdir /mnt/clone
+          sudo mount -o loop "$RUNNER_TEMP/btrfs.img" /mnt/clone
+          sudo chown "$USER" /mnt/clone
+          echo "STEPREWIND_CLONE_DIR=/mnt/clone" >> "$GITHUB_ENV"
+      - name: use apfs
+        if: runner.os == 'macOS'
+        run: |
+          diskutil info / | grep "File System Personality"
+          echo "STEPREWIND_CLONE_DIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: mount refs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $disk = "$env:RUNNER_TEMP\refs.vhdx"
+          @"
+          create vdisk file="$disk" maximum=8192 type=expandable
+          select vdisk file="$disk"
+          attach vdisk
+          convert gpt
+          create partition primary
+          format fs=refs quick
+          assign letter=R
+          "@ | Set-Content refs.txt
+          diskpart /s refs.txt
+          Remove-Item refs.txt
+          (Get-Volume R).FileSystemType
+          "STEPREWIND_CLONE_DIR=R:\" >> $env:GITHUB_ENV
+      - name: check that snapshots share disk space
+        run: cargo test --locked --test clone -- --ignored --nocapture
+
+  apple-silicon:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target aarch64-apple-darwin
+      - run: file target/aarch64-apple-darwin/release/steprewind | tee /dev/stderr | grep -q arm64
