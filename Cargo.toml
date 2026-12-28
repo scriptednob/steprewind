@@ -13,7 +13,7 @@ anstyle = "1"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ignore = "0.4"
-rustyline = { version = "19", default-features = false }
+rustyline = { version = "18", default-features = false }
 tempfile = "3"
 
 [lints.rust]
