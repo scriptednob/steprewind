@@ -3,6 +3,7 @@ name = "steprewind"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
+license = "MIT"
 repository = "https://github.com/scriptednob/steprewind"
 publish = false
 
