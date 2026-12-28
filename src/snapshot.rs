@@ -540,7 +540,7 @@ fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
 fn copy_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let modified = fs::metadata(from)?.modified()?;
     fs::copy(from, to)?;
-    File::open(to)?.set_times(std::fs::FileTimes::new().set_modified(modified))
+    File::open(to)?.set_times(fs::FileTimes::new().set_modified(modified))
 }
 
 #[cfg(windows)]
