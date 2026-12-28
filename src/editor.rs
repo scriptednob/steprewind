@@ -10,28 +10,22 @@ use crate::parser::forward_slashes;
 use crate::prompt::Prompt;
 use crate::shell::Shell;
 
-const DEFAULT_EDITOR: &str = if cfg!(windows) { "notepad" } else { "vi" };
+#[cfg(not(windows))]
+const DEFAULT_EDITORS: [&str; 3] = ["editor", "nano", "vi"];
 
 pub fn edit(shell: &Shell, prompt: &mut Prompt, text: &str) -> Result<String> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("step.sh");
     fs::write(&path, format!("{text}\n"))?;
 
-    let chosen = ["VISUAL", "EDITOR"]
-        .into_iter()
-        .filter_map(env::var_os)
-        .find(|editor| !editor.is_empty());
-    let has_chosen = chosen.is_some();
-    let editor = chosen.unwrap_or_else(|| OsString::from(DEFAULT_EDITOR));
-
+    let editor = find_editor()?;
     let status = editor_command(shell, &editor, &path)
         .status()
         .with_context(|| format!("cannot start {}", editor.display()))?;
     if !status.success() {
         bail!("{} exited with an error", editor.display());
     }
-    if cfg!(windows)
-        && !has_chosen
+    if is_notepad(&editor)
         && !prompt.wait_for_enter("save the file in Notepad, then press Enter here ")?
     {
         return Ok(text.to_owned());
@@ -41,8 +35,40 @@ pub fn edit(shell: &Shell, prompt: &mut Prompt, text: &str) -> Result<String> {
     Ok(edited.trim_start_matches('\u{feff}').replace("\r\n", "\n"))
 }
 
+fn find_editor() -> Result<OsString> {
+    ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .find(|editor| !editor.is_empty())
+        .or_else(default_editor)
+        .context("no editor found, set EDITOR to the one you want to use")
+}
+
+#[cfg(windows)]
+fn default_editor() -> Option<OsString> {
+    Some(OsString::from("notepad"))
+}
+
+#[cfg(not(windows))]
+fn default_editor() -> Option<OsString> {
+    let path = env::var_os("PATH")?;
+    DEFAULT_EDITORS.iter().find_map(|name| {
+        env::split_paths(&path)
+            .map(|dir| dir.join(name))
+            .find(|program| program.is_file())
+            .map(OsString::from)
+    })
+}
+
+fn is_notepad(editor: &OsString) -> bool {
+    cfg!(windows)
+        && Path::new(editor)
+            .file_stem()
+            .is_some_and(|name| name.eq_ignore_ascii_case("notepad"))
+}
+
 fn editor_command(shell: &Shell, editor: &OsString, path: &Path) -> Command {
-    if editor == DEFAULT_EDITOR || Path::new(editor).is_file() {
+    if is_notepad(editor) || Path::new(editor).is_file() {
         let mut command = Command::new(editor);
         command.arg(path);
         return command;

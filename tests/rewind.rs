@@ -18,6 +18,10 @@ impl Run {
     }
 
     fn start_with_editor(files: &[(&str, &str)], source: &str, editor: &str) -> Self {
+        Self::start_with_env(files, source, &[("EDITOR", editor)])
+    }
+
+    fn start_with_env(files: &[(&str, &str)], source: &str, variables: &[(&str, &str)]) -> Self {
         let dir = TempDir::new().unwrap();
         for (path, content) in files {
             let path = dir.path().join(path);
@@ -28,7 +32,8 @@ impl Run {
         let mut child = Command::new(env!("CARGO_BIN_EXE_steprewind"))
             .args(["run", "script.sh"])
             .env_remove("VISUAL")
-            .env("EDITOR", editor)
+            .env_remove("EDITOR")
+            .envs(variables.iter().copied())
             .current_dir(dir.path())
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -394,4 +399,44 @@ fn prints_no_colour_when_piped() {
     let output = run.command(":help") + &run.command(":steps") + &run.command(":rewind 1");
     let (_, rest, _) = run.finish(":continue");
     assert!(!(output + &rest).contains('\u{1b}'));
+}
+
+#[cfg(unix)]
+fn edit_with_programs(programs: &[&str]) -> String {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let bin = TempDir::new().unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let bash = std::env::split_paths(&path)
+        .map(|dir| dir.join("bash"))
+        .find(|program| program.is_file())
+        .unwrap();
+    symlink(&bash, bin.path().join("bash")).unwrap();
+    for name in programs {
+        let program = bin.path().join(name);
+        let source = format!(
+            "#!{}\nprintf 'for i in 1; do\\n  echo {name} > used\\ndone\\n' > \"$1\"\n",
+            bash.display()
+        );
+        fs::write(&program, source).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut run = Run::start_with_env(
+        &[],
+        "for i in 1; do\n  false\ndone\n",
+        &[("PATH", bin.path().to_str().unwrap())],
+    );
+    run.send(":edit");
+    let (_, output, dir) = run.close();
+    fs::read_to_string(dir.path().join("used")).unwrap_or(output)
+}
+
+#[cfg(unix)]
+#[test]
+fn picks_the_first_available_editor() {
+    assert_eq!(edit_with_programs(&["editor", "nano", "vi"]), "editor\n");
+    assert_eq!(edit_with_programs(&["nano", "vi"]), "nano\n");
+    assert_eq!(edit_with_programs(&["vi"]), "vi\n");
+    assert!(edit_with_programs(&[]).contains("no editor found"));
 }
