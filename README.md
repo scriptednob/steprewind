@@ -55,14 +55,14 @@ Requires bash 3.2+. macOS ships with a compatible version. On Windows, steprewin
 
 ```console
 steprewind(4)> :help
-  :s,  :steps       list the steps
-  :d,  :diff [n]    show the files and variables step n changed
-  :rw, :rewind <n>  restore files and variables to before step n
-  :r,  :retry       rewind the current step and run it again
-  :e,  :edit        change the current step, then rewind it and run it
-  :c,  :continue    run from the current position (skips a failed step)
-  :q,  :quit        stop and leave the files as they are
-  :h,  :help        show this list
+  :s,  :steps                 list the steps
+  :d,  :diff [n]              show the files and variables step n changed
+  :rw, :rewind <n>            restore files and variables to before step n
+  :r,  :retry                 rewind the current step and run it again
+  :e,  :edit                  change the current step, then rewind it and run it
+  :c,  :continue [--break n]  run from the current position (skips a failed step)
+  :q,  :quit                  stop and leave the files as they are
+  :h,  :help                  show this list
 ```
 
 ## Limitations
