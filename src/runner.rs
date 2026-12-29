@@ -29,7 +29,8 @@ struct Runner<'a> {
     prompt: Prompt,
     session: Session<'a>,
     workspace: Option<Workspace>,
-    breakpoints: &'a [usize],
+    breakpoints: BTreeSet<usize>,
+    is_resumed: bool,
     checkpoints: Vec<Checkpoint>,
     after_failure: Option<Checkpoint>,
     next: usize,
@@ -58,7 +59,8 @@ pub fn run(
         prompt: Prompt::new()?,
         session: Session::new(shell, script, args)?,
         workspace: workspace.map(Workspace::open).transpose()?,
-        breakpoints,
+        breakpoints: breakpoints.iter().copied().collect(),
+        is_resumed: false,
         checkpoints: Vec::new(),
         after_failure: None,
         next: 0,
@@ -72,18 +74,16 @@ impl Runner<'_> {
     fn run(&mut self) -> Result<i32> {
         let total = self.steps.len();
         let mut last_code = 0;
-        let mut is_resumed = false;
 
         while let Some(step) = self.steps.get(self.next).cloned() {
             self.save_checkpoint()?;
-            let was_resumed = std::mem::take(&mut is_resumed);
+            let was_resumed = std::mem::take(&mut self.is_resumed);
             if !was_resumed && self.breakpoints.contains(&step.index) {
                 eprintln!(
                     "\n{NOTICE}stopped before step {}/{total}{NOTICE:#}\n  {MUTED}{}:{}:{MUTED:#} {}",
                     step.index, self.script.name, step.line, step.title
                 );
                 if self.pause(false)? {
-                    is_resumed = true;
                     continue;
                 }
                 return self.session.run_exit_trap(1);
@@ -116,7 +116,6 @@ impl Runner<'_> {
                     self.script.name, step.line, step.title
                 );
                 if self.pause(true)? {
-                    is_resumed = true;
                     continue;
                 }
             }
@@ -187,16 +186,23 @@ impl Runner<'_> {
                 }
                 Action::Retry => {
                     if self.try_rewind(self.next + 1) {
+                        self.is_resumed = true;
                         return Ok(true);
                     }
                 }
                 Action::Edit => {
                     if self.edit_step()? && self.try_rewind(self.next + 1) {
+                        self.is_resumed = true;
                         return Ok(true);
                     }
                 }
-                Action::Continue => {
+                Action::Continue(breakpoints) => {
+                    if let Err(error) = self.add_breakpoints(&breakpoints) {
+                        eprintln!("{FAILURE}{error:#}{FAILURE:#}");
+                        continue;
+                    }
                     self.keep_edits()?;
+                    self.is_resumed = !has_failed;
                     if has_failed {
                         self.skipped.insert(self.next);
                         self.next += 1;
@@ -206,6 +212,22 @@ impl Runner<'_> {
                 Action::Quit => return Ok(false),
             }
         }
+    }
+
+    fn add_breakpoints(&mut self, breakpoints: &[usize]) -> Result<()> {
+        let first = self.next + 2;
+        let total = self.steps.len();
+        if let Some(number) = breakpoints
+            .iter()
+            .find(|&&number| number < first || number > total)
+        {
+            if first > total {
+                bail!("cannot break at step {number}, this is the last step");
+            }
+            bail!("cannot break at step {number}, choose a step from {first} to {total}");
+        }
+        self.breakpoints.extend(breakpoints);
+        Ok(())
     }
 
     fn edit_step(&mut self) -> Result<bool> {

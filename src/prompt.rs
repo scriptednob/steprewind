@@ -14,7 +14,7 @@ pub enum Action {
     Rewind(usize),
     Retry,
     Edit,
-    Continue,
+    Continue(Vec<usize>),
     Quit,
 }
 
@@ -38,7 +38,7 @@ const HELP: [(&str, &str, &str); 8] = [
     ),
     (
         ":c",
-        ":continue",
+        ":continue [--break n]",
         "run from the current position (skips a failed step)",
     ),
     (":q", ":quit", "stop and leave the files as they are"),
@@ -97,7 +97,10 @@ impl Prompt {
                 ("rewind" | "rw", _) => eprintln!("{NOTICE}usage: :rewind <n>{NOTICE:#}"),
                 ("retry" | "r", []) => return Ok(Action::Retry),
                 ("edit" | "e", []) => return Ok(Action::Edit),
-                ("continue" | "c", []) => return Ok(Action::Continue),
+                ("continue" | "c", args) => match parse_breakpoints(args) {
+                    Some(breakpoints) => return Ok(Action::Continue(breakpoints)),
+                    None => eprintln!("{NOTICE}usage: :continue [--break n]{NOTICE:#}"),
+                },
                 ("quit" | "q", []) => return Ok(Action::Quit),
                 ("help" | "h", []) => print_help(),
                 _ => eprintln!("{NOTICE}unknown command, type :help{NOTICE:#}"),
@@ -140,10 +143,25 @@ impl Prompt {
     }
 }
 
+fn parse_breakpoints(args: &[&str]) -> Option<Vec<usize>> {
+    let mut breakpoints = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let steps = match arg.strip_prefix("--break")? {
+            "" => args.next()?,
+            value => value.strip_prefix('=')?,
+        };
+        for step in steps.split(',') {
+            breakpoints.push(step.parse().ok()?);
+        }
+    }
+    Some(breakpoints)
+}
+
 fn print_help() {
     for (short, long, description) in HELP {
         let short = format!("{short},");
-        eprintln!("  {STEP}{short:<4} {long:<11}{STEP:#}  {description}");
+        eprintln!("  {STEP}{short:<4} {long:<21}{STEP:#}  {description}");
     }
 }
 

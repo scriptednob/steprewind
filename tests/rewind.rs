@@ -591,6 +591,55 @@ fn edits_a_step_at_a_breakpoint() {
 }
 
 #[test]
+fn continue_can_add_breakpoints() {
+    for command in [":c --break 3,5", ":c --break=3 --break 5"] {
+        let mut run = Run::start(&[], "false\necho two > two\ntrue\necho four > four\ntrue\n");
+
+        assert!(run.command(command).contains("stopped before step 3/5"));
+        assert_eq!(run.read("two"), "two\n");
+        assert!(!run.path().join("four").exists());
+
+        assert!(run.command(":c").contains("stopped before step 5/5"));
+        assert_eq!(run.read("four"), "four\n");
+
+        run.command(":rw 2");
+        assert!(run.command(":c").contains("stopped before step 3/5"));
+    }
+}
+
+#[test]
+fn stops_right_after_a_skipped_step() {
+    let mut run = Run::start(&[], "false\necho two > two\n");
+
+    assert!(
+        run.command(":c --break 2")
+            .contains("stopped before step 2/2")
+    );
+    assert!(!run.path().join("two").exists());
+
+    let (_, _, dir) = run.finish(":c");
+    assert!(dir.path().join("two").exists());
+}
+
+#[test]
+fn continue_rejects_unusable_breakpoints() {
+    let mut run = Run::start(&[], "true\nfalse\ntrue\n");
+
+    for command in [":c --break 1", ":c --break 2", ":c --break 4"] {
+        assert!(run.command(command).contains("choose a step from 3 to 3"));
+    }
+    for command in [":c 3", ":c --break", ":c --break x", ":c --breaks 3"] {
+        assert!(run.command(command).contains("usage: :continue"));
+    }
+
+    let mut run = Run::start(&[], "false\n");
+    assert!(
+        run.command(":c --break 1")
+            .contains("this is the last step")
+    );
+}
+
+#[test]
 fn rejects_breakpoints_outside_the_script() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("script.sh"), "echo x > made\n").unwrap();
