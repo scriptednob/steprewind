@@ -1,11 +1,12 @@
 [package]
 name = "steprewind"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A command-line debugger for shell scripts that lets you rewind when a step fails."
 rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/scriptednob/steprewind"
+exclude = ["/npm"]
 
 [dependencies]
 anstream = "1"
