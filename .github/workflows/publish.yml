@@ -28,6 +28,9 @@ jobs:
   npm:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -35,6 +38,8 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@v8
         with:
-          name: artifacts-build-global
+          pattern: artifacts-build-local-*
           path: artifacts
-      - run: npm publish ./artifacts/steprewind-npm-package.tar.gz
+          merge-multiple: true
+      - run: npm/build.sh artifacts npm-package
+      - run: npm publish ./npm-package
