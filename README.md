@@ -22,7 +22,7 @@
 
 steprewind is a command-line debugger for shell scripts. It runs a script one step at a time and stops at a prompt when something fails. If you have a slow build or setup script, you can fix the broken line and keep going without starting over from line 1.
 
-A step is normally one line. Whole `if` blocks and functions are treated as one step too.
+A step is normally one line, but a whole `if` block or function also counts as one.
 
 ```console
 $ steprewind run build.sh
@@ -81,6 +81,16 @@ steprewind(4)> :help
   :h,  :help                  show this list
 ```
 
+steprewind deletes its copies of your files when a run ends. Use `--keep` if you want to look through them afterwards:
+
+```sh
+steprewind run --keep build.sh
+```
+
+They're saved in `.steprewind/kept-1`, as your files were before each step. The next run with `--keep` goes in `kept-2`.
+
+`steprewind gc` deletes the kept runs in the current directory, along with anything left behind by a run that was killed.
+
 ## GitHub Actions
 
 You can also run a job from a workflow file on your own computer:
@@ -89,11 +99,11 @@ You can also run a job from a workflow file on your own computer:
 steprewind run .github/workflows/ci.yml --job test
 ```
 
-The prompt is the same as for a script. If you edit a `run` step, it asks at the end if you want to save that to the workflow file.
+You get the same prompt as with a script. If you edit a `run` step, steprewind asks at the end whether to save the change to the workflow file.
 
-When there is a `uses` step, steprewind downloads the action from GitHub and runs it. It asks you first, since some actions install things on your computer and rewinding won't uninstall them. Most actions are written in JavaScript, so you'll need [Node](https://nodejs.org) for those.
+For a `uses` step, steprewind downloads the action from GitHub and runs it. It asks first, because some actions install things on your computer and rewinding won't uninstall them. Most actions are written in JavaScript and need [Node](https://nodejs.org).
 
-If the job has a matrix, you can pick one with `--matrix os=ubuntu-latest`. For a secret, set an environment variable with the same name.
+Use `--matrix os=ubuntu-latest` to pick from a job's matrix. To pass a secret, set an environment variable with the same name.
 
 Docker actions don't work, and neither do jobs that use containers or call another workflow. `actions/cache` and `actions/upload-artifact` are skipped because they need GitHub's servers.
 
@@ -101,7 +111,7 @@ Docker actions don't work, and neither do jobs that use containers or call anoth
 
 steprewind only snapshots the directory you run it from. Changes made outside that directory or in a database stay after a rewind.
 
-While a script runs, files are copied into `.steprewind`. In a large repo that can take up a lot of disk space, so put folders like `node_modules` or `target` in `.steprewindignore`.
+While a script runs, steprewind copies files into `.steprewind`. That can take up a lot of disk space in a large repo, so put folders like `node_modules` or `target` in `.steprewindignore`.
 
 ## License
 
