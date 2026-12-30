@@ -240,7 +240,7 @@ fn saves_edits() {
 fn saves_block_edits() {
     let source = "on: push\r\njobs:\r\n  test:\r\n    runs-on: ubuntu-latest\r\n    steps:\r\n      - run: |\r\n            echo one\r\n\r\n            flase\r\n\r\n      # next\r\n      - run: echo done\r\n";
     let project = Project::new(source);
-    let run = project.run_with(&[], ":e\ny\n", &[("EDITOR", "sed -i s/flase/true/")]);
+    let run = project.run_with(&[], ":e\ny\n", &[("EDITOR", "perl -pi -e s/flase/true/")]);
     assert_eq!(run.stdout, "one\none\ndone\n", "{}", run.stderr);
     assert_eq!(project.read(WORKFLOW), source.replace("flase", "true"));
 }

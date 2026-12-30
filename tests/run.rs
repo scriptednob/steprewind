@@ -120,7 +120,8 @@ fn stops_on_failure() {
 
 #[test]
 fn errexit_stops_blocks() {
-    let (code, stdout, _) = run("set -e\nif true; then\n  (exit 4)\n  echo no\nfi\necho no\n");
+    let (code, stdout, _) =
+        run("set -e\nif true; then\n  bash -c 'exit 4'\n  echo no\nfi\necho no\n");
     assert_eq!((code, stdout.as_str()), (4, ""));
 }
 
