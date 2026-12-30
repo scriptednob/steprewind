@@ -17,10 +17,13 @@ const IGNORE_FILE: &str = ".steprewindignore";
 const LOCK_FILE: &str = "lock";
 const KEPT_PREFIX: &str = "kept-";
 const MAX_THREADS: usize = 8;
+const OWNER_ALL: u32 = 0o700;
 
 #[derive(Clone, PartialEq)]
 enum Kind {
-    Dir,
+    Dir {
+        mode: u32,
+    },
     File {
         len: u64,
         modified: SystemTime,
@@ -31,6 +34,12 @@ enum Kind {
         target: PathBuf,
         is_dir: bool,
     },
+}
+
+impl Kind {
+    fn is_dir(&self) -> bool {
+        matches!(self, Self::Dir { .. })
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -96,7 +105,7 @@ impl Snapshot {
             let Some(change) = Change::between(old, new) else {
                 continue;
             };
-            let is_dir = new.or(old).is_some_and(|entry| entry.kind == Kind::Dir);
+            let is_dir = new.or(old).is_some_and(|entry| entry.kind.is_dir());
             let holds_last = changes
                 .last()
                 .is_some_and(|(_, last)| last.starts_with(path));
@@ -244,7 +253,7 @@ impl Workspace {
                 tree.remove(path);
             }
             for (path, entry) in &updates {
-                if entry.kind != Kind::Dir {
+                if !entry.kind.is_dir() {
                     tree.retain(|other, _| other == path || !other.starts_with(path));
                 }
                 tree.insert(path.clone(), entry.clone());
@@ -257,7 +266,7 @@ impl Workspace {
 
         let mut changes: Vec<PathBuf> = edited
             .into_iter()
-            .filter(|path| updates[path].kind != Kind::Dir)
+            .filter(|path| !updates[path].kind.is_dir())
             .chain(deleted)
             .collect();
         changes.sort();
@@ -308,20 +317,42 @@ impl Workspace {
             );
         }
 
+        let mut dir_modes: BTreeMap<&PathBuf, u32> = BTreeMap::new();
+        if !outdated.is_empty() || !missing.is_empty() {
+            for (path, entry) in &current {
+                if let Kind::Dir { mode } = entry.kind
+                    && is_closed(mode)
+                {
+                    set_mode(&self.root.join(path), mode | OWNER_ALL)
+                        .with_context(|| format!("cannot unlock {}", path.display()))?;
+                    dir_modes.insert(path, mode);
+                }
+            }
+        }
+
         for path in outdated.iter().rev() {
-            let replaced_by_file = matches!(
+            let replaced_in_place = matches!(
                 (
                     &current[*path].kind,
                     target.get(*path).map(|entry| &entry.kind)
                 ),
                 (Kind::File { .. }, Some(Kind::File { .. }))
+                    | (Kind::Dir { .. }, Some(Kind::Dir { .. }))
             );
-            if !replaced_by_file {
+            if !replaced_in_place {
                 self.remove(path, &current[*path].kind)?;
             }
         }
         for (path, entry) in &missing {
             self.create(path, entry)
+                .with_context(|| format!("cannot restore {}", path.display()))?;
+            if let Kind::Dir { mode } = entry.kind {
+                dir_modes.insert(path, mode);
+            }
+        }
+        dir_modes.retain(|path, _| target.contains_key(*path));
+        for (path, mode) in dir_modes.into_iter().rev() {
+            set_mode(&self.root.join(path), mode)
                 .with_context(|| format!("cannot restore {}", path.display()))?;
         }
 
@@ -376,7 +407,7 @@ impl Workspace {
             for (path, entry) in &snapshot.tree {
                 let kept_path = step_dir.join(path);
                 match (&entry.kind, &entry.blob) {
-                    (Kind::Dir, _) => fs::create_dir_all(&kept_path)?,
+                    (Kind::Dir { .. }, _) => fs::create_dir_all(&kept_path)?,
                     (Kind::File { .. }, Some(blob)) => files.push((blob, kept_path)),
                     (Kind::File { .. }, None) => {}
                     (Kind::Link { target, is_dir }, _) => {
@@ -418,7 +449,7 @@ impl Workspace {
                             .with_context(|| format!("cannot read {}", path.display()));
                     }
                 };
-                if kind == Kind::Dir {
+                if kind.is_dir() {
                     dirs.push(path.clone());
                 }
                 tree.insert(path, Entry { kind, blob: None });
@@ -485,10 +516,12 @@ impl Workspace {
     fn remove(&self, path: &Path, kind: &Kind) -> Result<()> {
         let full_path = self.root.join(path);
         let result = match kind {
-            Kind::Dir => match fs::remove_dir(&full_path) {
-                Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
-                result => result,
-            },
+            Kind::Dir { .. } => {
+                match make_writable(&full_path).and_then(|()| fs::remove_dir(&full_path)) {
+                    Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => Ok(()),
+                    result => result,
+                }
+            }
             Kind::Link { is_dir: true, .. } if cfg!(windows) => fs::remove_dir(&full_path),
             Kind::Link { .. } => fs::remove_file(&full_path),
             Kind::File { .. } => {
@@ -501,7 +534,7 @@ impl Workspace {
     fn create(&self, path: &Path, entry: &Entry) -> Result<()> {
         let full_path = self.root.join(path);
         match (&entry.kind, &entry.blob) {
-            (Kind::Dir, _) => fs::create_dir_all(&full_path)?,
+            (Kind::Dir { .. }, _) => fs::create_dir_all(&full_path)?,
             (Kind::File { .. }, Some(blob)) => {
                 let staged = self.store.path.join("staged");
                 copy_file(blob, &staged)?;
@@ -649,7 +682,9 @@ fn read_kind(path: &Path) -> std::io::Result<Option<Kind>> {
             is_dir: is_dir_link(&metadata),
         }
     } else if metadata.is_dir() {
-        Kind::Dir
+        Kind::Dir {
+            mode: mode(&metadata),
+        }
     } else if metadata.is_file() {
         Kind::File {
             len: metadata.len(),
@@ -773,6 +808,32 @@ fn change_marker(metadata: &Metadata) -> (i64, i64) {
 fn change_marker(metadata: &Metadata) -> (i64, i64) {
     use std::os::unix::fs::MetadataExt;
     (metadata.ctime(), metadata.ctime_nsec())
+}
+
+#[cfg(windows)]
+fn mode(_metadata: &Metadata) -> u32 {
+    OWNER_ALL
+}
+
+#[cfg(unix)]
+fn mode(metadata: &Metadata) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o7777
+}
+
+fn is_closed(mode: u32) -> bool {
+    mode & OWNER_ALL != OWNER_ALL
+}
+
+#[cfg(windows)]
+fn set_mode(_path: &Path, _mode: u32) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
 }
 
 #[cfg(windows)]

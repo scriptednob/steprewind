@@ -734,3 +734,37 @@ fn gc_skips_running_scripts() {
     run.command(":rw 1");
     assert_eq!(run.read("a"), "old");
 }
+
+#[test]
+fn restores_redirections() {
+    let mut run = Run::start(&[], "echo a\nexec > log\necho b\nfalse\n");
+    run.command(":rewind 2");
+    let (_, _, dir) = run.finish(":continue\n:continue");
+    let log = fs::read_to_string(dir.path().join("log")).unwrap();
+    assert_eq!(log, "b\n");
+}
+
+#[test]
+fn restores_readonly_folders() {
+    let mut run = Run::start(
+        &[("a/b", "1")],
+        "chmod 500 a\nmkdir new\necho x > new/x\nchmod 400 new/x\nchmod 500 new\nfalse\n",
+    );
+    run.command(":rewind 1");
+    assert!(!run.path().join("new").exists());
+    fs::write(run.path().join("a/c"), "2").unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn restores_folder_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut run = Run::start(&[("a/b", "1")], "chmod 750 a\nchmod 500 a\nfalse\n");
+    run.command(":rewind 2");
+    let mode = fs::metadata(run.path().join("a"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o750);
+}
