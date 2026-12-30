@@ -2,7 +2,21 @@
 
 [![ci](https://github.com/scriptednob/steprewind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/scriptednob/steprewind/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/scriptednob/steprewind)](https://github.com/scriptednob/steprewind/releases/latest)
+[![npm](https://img.shields.io/npm/v/steprewind)](https://www.npmjs.com/package/steprewind)
+[![crates.io](https://img.shields.io/crates/v/steprewind)](https://crates.io/crates/steprewind)
+[![npm downloads](https://img.shields.io/npm/dm/steprewind)](https://www.npmjs.com/package/steprewind)
+[![rust version](https://img.shields.io/crates/msrv/steprewind)](Cargo.toml)
 [![license](https://img.shields.io/github/license/scriptednob/steprewind)](LICENSE)
+
+## Table of Contents
+
+- [About](#about)
+- [Install](#install)
+- [Commands](#commands)
+- [Limitations](#limitations)
+- [License](#license)
+
+## About
 
 steprewind is a command-line debugger for shell scripts. It runs a script one step at a time and stops at a prompt when something fails. If you have a slow build or setup script, you can fix the broken line and keep going without starting over from line 1.
 
