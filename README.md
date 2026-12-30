@@ -64,7 +64,7 @@ cargo install steprewind
 
 Binaries and installers are on the [releases page](https://github.com/scriptednob/steprewind/releases/latest).
 
-Requires bash 3.2+. macOS ships with a compatible version. On Windows, steprewind uses bash from [Git for Windows](https://gitforwindows.org).
+You need bash 3.2 or newer, which macOS already has. On Windows, steprewind uses the bash that comes with [Git for Windows](https://gitforwindows.org).
 
 ## Commands
 
@@ -82,19 +82,19 @@ steprewind(4)> :help
 
 ## GitHub Actions
 
-You can also run a job from a workflow file on your own machine:
+You can also run a job from a workflow file on your own computer:
 
 ```sh
 steprewind run .github/workflows/ci.yml --job test
 ```
 
-Each step in the job becomes a step you can rewind, edit or retry. If you edit a `run` step, you can save the change back to the workflow file.
+The prompt is the same as for a script. If you edit a `run` step, it asks at the end if you want to save that to the workflow file.
 
-`uses` steps download the real action and run it. steprewind asks first, because an action can install things on your machine and a rewind won't remove them. JavaScript actions need [Node](https://nodejs.org).
+When there is a `uses` step, steprewind downloads the action from GitHub and runs it. It asks you first, since some actions install things on your computer and rewinding won't uninstall them. Most actions are written in JavaScript, so you'll need [Node](https://nodejs.org) for those.
 
-If the job has a matrix, pick a combination with `--matrix os=ubuntu-latest`. Secrets are read from environment variables with the same name.
+If the job has a matrix, you can pick one with `--matrix os=ubuntu-latest`. For a secret, set an environment variable with the same name.
 
-Docker actions, service containers and reusable workflows don't work. Steps that need GitHub's servers, like `actions/cache` and `actions/upload-artifact`, are skipped.
+Docker actions don't work, and neither do jobs that use containers or call another workflow. `actions/cache` and `actions/upload-artifact` are skipped because they need GitHub's servers.
 
 ## Limitations
 
