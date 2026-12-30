@@ -2,6 +2,7 @@
 
 [![ci](https://github.com/scriptednob/steprewind/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/scriptednob/steprewind/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/scriptednob/steprewind)](https://github.com/scriptednob/steprewind/releases/latest)
+[![dependency status](https://deps.rs/repo/github/scriptednob/steprewind/status.svg)](https://deps.rs/repo/github/scriptednob/steprewind)
 [![npm](https://img.shields.io/npm/v/steprewind)](https://www.npmjs.com/package/steprewind)
 [![crates.io](https://img.shields.io/crates/v/steprewind)](https://crates.io/crates/steprewind)
 [![npm downloads](https://img.shields.io/npm/dm/steprewind)](https://www.npmjs.com/package/steprewind)
