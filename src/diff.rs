@@ -8,7 +8,7 @@ use crate::parser::forward_slashes;
 use crate::style::{FAILURE, MUTED, NOTICE, SUCCESS};
 
 const MAX_LINES: usize = 20;
-const MAX_VALUE_LENGTH: usize = 60;
+const MAX_LEN: usize = 60;
 
 pub type Variables = BTreeMap<String, String>;
 
@@ -44,9 +44,9 @@ pub fn print_files<'a>(changes: impl Iterator<Item = (Change, &'a Path)>) {
 
 pub fn print_variables(before: &Variables, after: &Variables) -> bool {
     let changes = compare_variables(before, after);
-    let has_changed = !changes.is_empty();
+    let changed = !changes.is_empty();
     print_lines(changes.into_iter());
-    has_changed
+    changed
 }
 
 fn compare_variables(before: &Variables, after: &Variables) -> Vec<(Change, String)> {
@@ -92,7 +92,7 @@ fn value(declaration: &str) -> &str {
 
 fn shorten(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
-    let short: String = line.chars().take(MAX_VALUE_LENGTH).collect();
+    let short: String = line.chars().take(MAX_LEN).collect();
     if short.len() < text.len() {
         format!("{short}...")
     } else {

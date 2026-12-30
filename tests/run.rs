@@ -12,7 +12,7 @@ fn steprewind(dir: &Path, args: &[&str]) -> Output {
         .unwrap()
 }
 
-fn run_with_args(source: &str, args: &[&str]) -> (i32, String, String) {
+fn run_with(source: &str, args: &[&str]) -> (i32, String, String) {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("script.sh"), source).unwrap();
     let mut command = vec!["run", "script.sh"];
@@ -26,7 +26,7 @@ fn run_with_args(source: &str, args: &[&str]) -> (i32, String, String) {
 }
 
 fn run(source: &str) -> (i32, String, String) {
-    run_with_args(source, &[])
+    run_with(source, &[])
 }
 
 fn assert_stdout(source: &str, expected: &str) {
@@ -55,12 +55,12 @@ fn keeps_associative_arrays() {
 }
 
 #[test]
-fn keeps_unset_variables_unset() {
+fn keeps_unset_variables() {
     assert_stdout("unset HOME\ntrue\necho \"${HOME-gone}\"\n", "gone\n");
 }
 
 #[test]
-fn does_not_rewrite_unix_paths() {
+fn keeps_unix_paths() {
     assert_stdout(
         "export prefix=/foo\ntrue\ntrue\necho \"$prefix\"\n",
         "/foo\n",
@@ -76,7 +76,7 @@ fn keeps_path_stable() {
 }
 
 #[test]
-fn keeps_functions_options_and_directory() {
+fn keeps_shell_state() {
     assert_stdout(
         "greet() {\n  echo \"hi $1\"\n}\nshopt -s nullglob\nmkdir sub\ncd sub\ngreet bob\necho *.none\necho \"${PWD##*/}\"\ncd - >/dev/null\nls -d sub\n",
         "hi bob\n\nsub\nsub\n",
@@ -101,8 +101,8 @@ fn keeps_blocks_together() {
 }
 
 #[test]
-fn passes_arguments_and_keeps_shift() {
-    let (code, stdout, stderr) = run_with_args(
+fn passes_arguments() {
+    let (code, stdout, stderr) = run_with(
         "echo \"$#\"\nshift\necho \"$1|$2\"\n",
         &["first", "*", "it's here"],
     );
@@ -110,7 +110,7 @@ fn passes_arguments_and_keeps_shift() {
 }
 
 #[test]
-fn stops_at_the_failing_step() {
+fn stops_on_failure() {
     let (code, stdout, stderr) = run("echo one\nls missing-file\necho two\n");
     assert_ne!(code, 0);
     assert_eq!(stdout, "one\n");
@@ -119,7 +119,7 @@ fn stops_at_the_failing_step() {
 }
 
 #[test]
-fn stops_inside_a_block_with_errexit() {
+fn errexit_stops_blocks() {
     let (code, stdout, _) = run("set -e\nif true; then\n  (exit 4)\n  echo no\nfi\necho no\n");
     assert_eq!((code, stdout.as_str()), (4, ""));
 }
@@ -141,7 +141,7 @@ fn honours_exit() {
 }
 
 #[test]
-fn runs_exit_trap_once_at_the_end() {
+fn runs_exit_trap_once() {
     assert_stdout(
         "name=tmp\ntrap 'echo \"clean $name\"' EXIT\necho one\necho two\n",
         "one\ntwo\nclean tmp\n",
@@ -157,7 +157,7 @@ fn keeps_error_trap() {
 }
 
 #[test]
-fn accepts_windows_line_endings() {
+fn accepts_crlf() {
     assert_stdout(
         "value=1\r\nif true; then\r\n  echo \"$value\"\r\nfi\r\n",
         "1\n",
@@ -165,14 +165,14 @@ fn accepts_windows_line_endings() {
 }
 
 #[test]
-fn reports_script_line_numbers() {
+fn reports_line_numbers() {
     let (_, stdout, stderr) = run("true\n\necho $LINENO\nmissing-command\n");
     assert_eq!(stdout, "3\n");
     assert!(stderr.contains("script.sh: line 4:"), "{stderr}");
 }
 
 #[test]
-fn rejects_syntax_errors_before_running() {
+fn rejects_syntax_errors() {
     let (code, stdout, stderr) = run("echo one\nif true; then\n");
     assert_eq!((code, stdout.as_str()), (2, ""));
     assert!(stderr.contains("syntax error"), "{stderr}");

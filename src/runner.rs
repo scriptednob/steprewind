@@ -36,7 +36,7 @@ struct Runner<'a, P: Program> {
     prompt: Prompt,
     workspace: Option<Workspace>,
     breakpoints: BTreeSet<usize>,
-    is_resumed: bool,
+    resumed: bool,
     checkpoints: Vec<Checkpoint<P::State>>,
     after_failure: Option<Checkpoint<P::State>>,
     next: usize,
@@ -69,7 +69,7 @@ pub fn run(
             .map(Workspace::open)
             .transpose()?,
         breakpoints: options.breakpoints.into_iter().collect(),
-        is_resumed: false,
+        resumed: false,
         checkpoints: Vec::new(),
         after_failure: None,
         next: 0,
@@ -78,7 +78,7 @@ pub fn run(
     if options.keep {
         runner.keep_snapshots()?;
     }
-    runner.offer_to_save()?;
+    runner.offer_save()?;
     spinner::show("cleaning up", || drop(runner));
     Ok(code)
 }
@@ -90,8 +90,8 @@ impl<P: Program> Runner<'_, P> {
 
         while let Some(step) = self.steps.get(self.next).cloned() {
             self.save_checkpoint()?;
-            let was_resumed = std::mem::take(&mut self.is_resumed);
-            if !was_resumed && !self.may_start(&step)? {
+            let resumed = std::mem::take(&mut self.resumed);
+            if !resumed && !self.may_start(&step)? {
                 eprintln!(
                     "\n{NOTICE}stopped before step {}/{total}{NOTICE:#}\n  {MUTED}{}:{}:{MUTED:#} {}",
                     step.index,
@@ -186,11 +186,11 @@ impl<P: Program> Runner<'_, P> {
         Ok(())
     }
 
-    fn pause(&mut self, mut has_failed: bool) -> Result<bool> {
+    fn pause(&mut self, mut failed: bool) -> Result<bool> {
         let Some(workspace) = &mut self.workspace else {
             return Ok(false);
         };
-        if has_failed {
+        if failed {
             self.after_failure = Some(Checkpoint {
                 files: spinner::show("checking what changed", || workspace.mark())?,
                 state: self.program.state()?,
@@ -208,18 +208,18 @@ impl<P: Program> Runner<'_, P> {
                 }
                 Action::Rewind(number) => {
                     if self.try_rewind(number) {
-                        has_failed = false;
+                        failed = false;
                     }
                 }
                 Action::Retry => {
                     if self.try_rewind(self.next + 1) {
-                        self.is_resumed = true;
+                        self.resumed = true;
                         return Ok(true);
                     }
                 }
                 Action::Edit => {
                     if self.edit_step()? && self.try_rewind(self.next + 1) {
-                        self.is_resumed = true;
+                        self.resumed = true;
                         return Ok(true);
                     }
                 }
@@ -229,8 +229,8 @@ impl<P: Program> Runner<'_, P> {
                         continue;
                     }
                     self.keep_edits()?;
-                    self.is_resumed = !has_failed;
-                    if has_failed {
+                    self.resumed = !failed;
+                    if failed {
                         self.skipped.insert(self.next);
                         self.next += 1;
                     }
@@ -259,7 +259,7 @@ impl<P: Program> Runner<'_, P> {
 
     fn edit_step(&mut self) -> Result<bool> {
         let step = &mut self.steps[self.next];
-        if !step.is_editable {
+        if !step.editable {
             eprintln!("{NOTICE}only run steps can be edited{NOTICE:#}");
             return Ok(false);
         }
@@ -312,7 +312,7 @@ impl<P: Program> Runner<'_, P> {
         Ok(())
     }
 
-    fn offer_to_save(&mut self) -> Result<()> {
+    fn offer_save(&mut self) -> Result<()> {
         if self.edited.is_empty() {
             return Ok(());
         }

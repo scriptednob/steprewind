@@ -25,7 +25,7 @@ pub enum Reference {
     Docker,
     Remote {
         repository: String,
-        directory: PathBuf,
+        dir: PathBuf,
         version: String,
     },
 }
@@ -44,7 +44,7 @@ impl Reference {
                 && text.split('/').all(|part| part != "..")
                 && text
                     .chars()
-                    .all(|character| character.is_alphanumeric() || "._-/+".contains(character))
+                    .all(|c| c.is_alphanumeric() || "._-/+".contains(c))
         };
         let (path, version) = action
             .split_once('@')
@@ -58,7 +58,7 @@ impl Reference {
         };
         Ok(Self::Remote {
             repository: format!("{owner}/{name}"),
-            directory: parts.next().unwrap_or_default().into(),
+            dir: parts.next().unwrap_or_default().into(),
             version: version.to_owned(),
         })
     }
@@ -67,7 +67,7 @@ impl Reference {
         matches!(self, Self::Remote { .. })
             && !self.needs_github()
             && !self.is_checkout()
-            && !self.replaces_installed_python()
+            && !self.replaces_python()
     }
 
     pub fn needs_github(&self) -> bool {
@@ -78,7 +78,7 @@ impl Reference {
         self.is_named("actions/checkout")
     }
 
-    pub fn replaces_installed_python(&self) -> bool {
+    pub fn replaces_python(&self) -> bool {
         cfg!(windows) && self.is_named("actions/setup-python")
     }
 
@@ -88,25 +88,25 @@ impl Reference {
 }
 
 pub struct Action {
-    pub directory: PathBuf,
+    pub dir: PathBuf,
     pub data: Value,
 }
 
 impl Action {
-    pub fn load(directory: PathBuf) -> Result<Self> {
+    pub fn load(dir: PathBuf) -> Result<Self> {
         for name in ["action.yml", "action.yaml"] {
-            let path = directory.join(name);
+            let path = dir.join(name);
             if path.is_file() {
                 let source = fs::read_to_string(&path)?.replace("\r\n", "\n");
                 let data = yaml::parse(&source)
                     .with_context(|| format!("cannot read {}", path.display()))?;
-                return Ok(Self { directory, data });
+                return Ok(Self { dir, data });
             }
         }
-        if directory.join("Dockerfile").is_file() {
+        if dir.join("Dockerfile").is_file() {
             bail!("this action runs in Docker, which steprewind cannot do");
         }
-        bail!("no action.yml in {}", directory.display());
+        bail!("no action.yml in {}", dir.display());
     }
 }
 

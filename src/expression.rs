@@ -5,7 +5,7 @@ const STATUS_FUNCTIONS: [&str; 4] = ["success", "failure", "always", "cancelled"
 
 pub struct Scope {
     pub contexts: Map<String, Value>,
-    pub has_failed: bool,
+    pub failed: bool,
 }
 
 impl Scope {
@@ -119,8 +119,8 @@ impl Scope {
     fn call(&self, name: &str, args: &[Value]) -> Result<Value> {
         let lowercase = |value: &Value| to_text(value).to_lowercase();
         Ok(match (name.to_lowercase().as_str(), args) {
-            ("success", []) => Value::Bool(!self.has_failed),
-            ("failure", []) => Value::Bool(self.has_failed),
+            ("success", []) => Value::Bool(!self.failed),
+            ("failure", []) => Value::Bool(self.failed),
             ("always", []) => Value::Bool(true),
             ("cancelled", []) => Value::Bool(false),
             ("contains", [Value::Array(items), item]) => {
@@ -231,11 +231,11 @@ fn split_expressions(text: &str) -> Result<Vec<Part<'_>>> {
 }
 
 fn find_end(body: &str) -> Option<usize> {
-    let mut is_quoted = false;
-    for (index, character) in body.char_indices() {
-        if character == '\'' {
-            is_quoted = !is_quoted;
-        } else if !is_quoted && body[index..].starts_with("}}") {
+    let mut quoted = false;
+    for (index, c) in body.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted && body[index..].starts_with("}}") {
             return Some(index);
         }
     }
@@ -304,7 +304,7 @@ fn parse_number(text: &str) -> Option<f64> {
             .ok()
             .map(|number| number as f64);
     }
-    if !text.starts_with(|first: char| first.is_ascii_digit() || "+-.".contains(first)) {
+    if !text.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c)) {
         return None;
     }
     text.parse().ok()
@@ -440,7 +440,7 @@ impl Parser<'_> {
         }
         if self
             .rest
-            .starts_with(|first: char| first.is_ascii_digit() || "+-.".contains(first))
+            .starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c))
         {
             return self.number();
         }
@@ -484,9 +484,7 @@ impl Parser<'_> {
     fn number(&mut self) -> Result<Node> {
         let end = self
             .rest
-            .find(|character: char| {
-                !character.is_ascii_alphanumeric() && !"+-.".contains(character)
-            })
+            .find(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c))
             .unwrap_or(self.rest.len());
         let (digits, rest) = self.rest.split_at(end);
         self.rest = rest;
@@ -500,9 +498,7 @@ impl Parser<'_> {
         self.skip_spaces();
         let end = self
             .rest
-            .find(|character: char| {
-                !character.is_ascii_alphanumeric() && character != '_' && character != '-'
-            })
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
             .unwrap_or(self.rest.len());
         if end == 0 {
             bail!("expected a name before {:?}", self.rest);
@@ -519,7 +515,7 @@ mod tests {
 
     use super::{Scope, to_text};
 
-    fn scope(has_failed: bool) -> Scope {
+    fn scope(failed: bool) -> Scope {
         let contexts = json!({
             "github": {"ref": "refs/heads/main", "labels": [{"name": "bug"}, {"name": "docs"}]},
             "matrix": {"os": "ubuntu-latest", "count": 3},
@@ -527,7 +523,7 @@ mod tests {
         });
         Scope {
             contexts: contexts.as_object().unwrap().clone(),
-            has_failed,
+            failed,
         }
     }
 
@@ -576,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn fills_in_text() {
+    fn expands_text() {
         let scope = scope(false);
         assert_eq!(
             scope
@@ -596,8 +592,8 @@ mod tests {
 
     #[test]
     fn checks_conditions() {
-        let is_met = |has_failed, condition: &str| {
-            scope(has_failed)
+        let is_met = |failed, condition: &str| {
+            scope(failed)
                 .is_met(Some(&json!(condition)), "success()")
                 .unwrap()
         };

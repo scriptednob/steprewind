@@ -17,7 +17,7 @@ pub struct Step {
     pub last_line: usize,
     pub title: String,
     pub source: String,
-    pub is_editable: bool,
+    pub editable: bool,
 }
 
 impl Step {
@@ -55,7 +55,7 @@ impl Script {
             .into_owned();
 
         check_syntax(shell, &file_name, &source)?;
-        let ends = find_step_ends(shell, &source)?;
+        let ends = find_ends(shell, &source)?;
 
         Ok(Self {
             path: std::path::absolute(path)?,
@@ -117,7 +117,7 @@ pub fn check_syntax(shell: &Shell, file_name: &str, source: &str) -> Result<()> 
     Ok(())
 }
 
-fn find_step_ends(shell: &Shell, source: &str) -> Result<Vec<usize>> {
+fn find_ends(shell: &Shell, source: &str) -> Result<Vec<usize>> {
     let dir = tempfile::tempdir()?;
     fs::write(dir.path().join("split.sh"), SPLIT_SCRIPT)?;
     let mut child = shell
@@ -158,7 +158,7 @@ fn build_steps(source: &str, ends: &[usize]) -> Vec<Step> {
             last_line: end,
             title: title(body[offset]),
             source: body.join("\n"),
-            is_editable: true,
+            editable: true,
         });
         start = end;
     }

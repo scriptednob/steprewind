@@ -12,14 +12,14 @@ use crate::shell::Shell;
 use crate::style::{MUTED, NOTICE};
 use crate::yaml::{self, Spot};
 
-const UNSUPPORTED_JOB_KEYS: [&str; 3] = ["uses", "container", "services"];
+const UNSUPPORTED: [&str; 3] = ["uses", "container", "services"];
 
 #[derive(Clone)]
 pub enum Task {
     Run {
         script: String,
         shell: Option<String>,
-        directory: Option<String>,
+        dir: Option<String>,
     },
     Uses {
         action: String,
@@ -49,7 +49,7 @@ impl JobStep {
             (Some(script), None) => Task::Run {
                 script,
                 shell: text("shell"),
-                directory: text("working-directory"),
+                dir: text("working-directory"),
             },
             (None, Some(action)) => Task::Uses {
                 action,
@@ -77,11 +77,11 @@ impl JobStep {
 
 pub struct Job {
     pub id: String,
-    pub is_for_windows: bool,
+    pub windows: bool,
     pub env: Vec<Map<String, Value>>,
     pub contexts: Map<String, Value>,
     pub shell: Option<String>,
-    pub directory: Option<String>,
+    pub dir: Option<String>,
     pub steps: Vec<JobStep>,
     pub warning: Option<String>,
 }
@@ -132,7 +132,7 @@ impl Workflow {
         workspace: &Path,
     ) -> Result<Job> {
         let (id, job) = self.choose_job(requested)?;
-        for key in UNSUPPORTED_JOB_KEYS {
+        for key in UNSUPPORTED {
             if job.get(key).is_some() {
                 bail!("job {id} uses {key:?}, which steprewind cannot run");
             }
@@ -168,10 +168,10 @@ impl Workflow {
             .collect::<Result<_>>()?;
 
         Ok(Job {
-            is_for_windows: runs_on.contains("windows"),
+            windows: runs_on.contains("windows"),
             env: vec![object(self.data.get("env")), object(job.get("env"))],
             shell: setting("shell"),
-            directory: setting("working-directory"),
+            dir: setting("working-directory"),
             warning: self.find_risk(job),
             contexts,
             steps,
@@ -183,7 +183,7 @@ impl Workflow {
         let spots = yaml::find_steps(&self.original.replace("\r\n", "\n"), &job.id)?;
         let scope = Scope {
             contexts: job.contexts.clone(),
-            has_failed: false,
+            failed: false,
         };
         Ok(job
             .steps
@@ -203,7 +203,7 @@ impl Workflow {
                         Task::Run { script, .. } => script.trim_end().to_owned(),
                         Task::Uses { action, .. } => action.clone(),
                     },
-                    is_editable: spot.run.is_some(),
+                    editable: spot.run.is_some(),
                 }
             })
             .collect())
@@ -381,12 +381,12 @@ pub fn find_names(text: &str, context: &str) -> Vec<String> {
     let mut names: Vec<String> = text
         .match_indices(&format!("{context}."))
         .filter(|(index, _)| {
-            !text[..*index].ends_with(|last: char| last.is_alphanumeric() || "._-/".contains(last))
+            !text[..*index].ends_with(|c: char| c.is_alphanumeric() || "._-/".contains(c))
         })
         .map(|(index, found)| {
             text[index + found.len()..]
                 .chars()
-                .take_while(|character| character.is_ascii_alphanumeric() || *character == '_')
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
                 .collect()
         })
         .filter(|name: &String| !name.is_empty())
@@ -419,7 +419,7 @@ fn choose_matrix(
 ) -> Result<(Map<String, Value>, String)> {
     let scope = Scope {
         contexts: contexts.clone(),
-        has_failed: false,
+        failed: false,
     };
     let matrix = scope.expand_value(&job["strategy"]["matrix"])?;
     let matching: Vec<Map<String, Value>> = expand_matrix(&object(Some(&matrix)))
@@ -440,7 +440,7 @@ fn choose_matrix(
         contexts.insert("matrix".to_owned(), values.clone().into());
         let scope = Scope {
             contexts,
-            has_failed: false,
+            failed: false,
         };
         let runs_on = scope.expand_value(&job["runs-on"])?;
         choices.push((values, runs_on.to_string().to_lowercase()));
@@ -460,11 +460,11 @@ fn choose_matrix(
         .unwrap_or(0);
     let (values, runs_on) = choices.swap_remove(position);
 
-    let is_for_other_system = !is_native(&runs_on)
+    let is_foreign = !is_native(&runs_on)
         && ["windows", "macos", "ubuntu", "linux"]
             .iter()
             .any(|name| runs_on.contains(name));
-    if is_for_other_system {
+    if is_foreign {
         eprintln!(
             "{NOTICE}this job is meant for {}, so some steps may not work here{NOTICE:#}",
             runs_on.trim_matches('"')
@@ -522,17 +522,17 @@ fn expand_matrix(matrix: &Map<String, Value>) -> Vec<Map<String, Value>> {
         Vec::new()
     };
     for entry in list("include") {
-        let mut was_added = false;
+        let mut added = false;
         for (combination, original) in combinations.iter_mut().zip(&original) {
             let fits = entry
                 .iter()
                 .all(|(key, value)| original.get(key).is_none_or(|old| old == value));
             if fits {
                 combination.extend(entry.clone());
-                was_added = true;
+                added = true;
             }
         }
-        if !was_added {
+        if !added {
             combinations.push(entry);
         }
     }
@@ -606,7 +606,7 @@ fn byte_index(line: &str, column: usize) -> usize {
 }
 
 fn quote(command: &str) -> String {
-    let is_plain = command.starts_with(|first: char| first.is_ascii_alphanumeric() || first == '.')
+    let is_plain = command.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '.')
         && !command.contains(": ")
         && !command.contains(" #")
         && !command.ends_with(':')
@@ -625,7 +625,7 @@ mod tests {
     use super::{expand_matrix, find_names, repository_name};
 
     #[test]
-    fn expands_a_matrix_like_github() {
+    fn expands_matrix() {
         let matrix = json!({
             "fruit": ["apple", "pear"],
             "animal": ["cat", "dog"],

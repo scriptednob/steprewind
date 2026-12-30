@@ -25,7 +25,7 @@ fn read_kb(path: &Path) -> i64 {
 
 #[test]
 #[ignore = "needs STEPREWIND_CLONE_DIR on a volume with copy-on-write"]
-fn snapshots_share_disk_space() {
+fn snapshots_share_space() {
     let root = env::var_os("STEPREWIND_CLONE_DIR").expect("STEPREWIND_CLONE_DIR is not set");
     let dir = tempfile::tempdir_in(root).unwrap();
     fs::write(dir.path().join("script.sh"), SCRIPT).unwrap();

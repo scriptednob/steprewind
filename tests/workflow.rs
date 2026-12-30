@@ -114,7 +114,7 @@ fn assert_output(steps: &str, expected: &str) {
 }
 
 #[test]
-fn passes_values_between_steps() {
+fn passes_values() {
     assert_output(
         r#"
       - id: first
@@ -135,7 +135,7 @@ fn passes_values_between_steps() {
 }
 
 #[test]
-fn uses_env_defaults_and_folders() {
+fn applies_env_and_defaults() {
     let project = Project::new(
         r#"
 on: [push]
@@ -162,7 +162,7 @@ jobs:
 }
 
 #[test]
-fn stops_at_the_first_error_like_github() {
+fn stops_on_failure() {
     let run = Project::with_steps(
         "      - run: |\n          false\n          echo no\n      - run: echo no\n",
     )
@@ -173,7 +173,7 @@ fn stops_at_the_first_error_like_github() {
 }
 
 #[test]
-fn only_named_bash_uses_pipefail() {
+fn named_bash_uses_pipefail() {
     assert_output("      - run: false | cat\n", "");
     let run = Project::with_steps("      - run: false | cat\n        shell: bash\n").run("");
     assert_eq!(run.code, 1);
@@ -199,7 +199,7 @@ fn follows_conditions() {
 }
 
 #[test]
-fn rewinds_files_and_job_state() {
+fn rewinds_job_state() {
     let project = Project::with_steps(
         r#"
       - run: echo "A=1" >> "$GITHUB_ENV"
@@ -225,7 +225,7 @@ fn rewinds_files_and_job_state() {
 }
 
 #[test]
-fn saves_edits_without_touching_the_rest() {
+fn saves_edits() {
     let source = "# top\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      # first\n      - name: greet\n        run: flase # typo\n\n      - run: echo done\n";
     let project = Project::new(source);
     let run = project.run(":e\necho 'a: b'\ny\n");
@@ -237,7 +237,7 @@ fn saves_edits_without_touching_the_rest() {
 }
 
 #[test]
-fn saves_edits_to_blocks() {
+fn saves_block_edits() {
     let source = "on: push\r\njobs:\r\n  test:\r\n    runs-on: ubuntu-latest\r\n    steps:\r\n      - run: |\r\n            echo one\r\n\r\n            flase\r\n\r\n      # next\r\n      - run: echo done\r\n";
     let project = Project::new(source);
     let run = project.run_with(&[], ":e\ny\n", &[("EDITOR", "sed -i s/flase/true/")]);
@@ -246,7 +246,7 @@ fn saves_edits_to_blocks() {
 }
 
 #[test]
-fn asks_which_job_to_run() {
+fn asks_for_job() {
     let project = Project::new(
         "on: push\njobs:\n  one:\n    runs-on: x\n    steps: [{run: echo 1}]\n  two:\n    runs-on: x\n    steps: [{run: echo 2}]\n",
     );
@@ -258,7 +258,7 @@ fn asks_which_job_to_run() {
 }
 
 #[test]
-fn chooses_a_matrix_combination() {
+fn chooses_matrix() {
     let project = Project::new(
         "on: push\njobs:\n  test:\n    strategy:\n      matrix:\n        os: [windows-latest, ubuntu-latest, macos-latest]\n        node: [20, 24]\n    runs-on: ${{ matrix.os }}\n    defaults: {run: {shell: bash}}\n    steps:\n      - run: echo ${{ matrix.os }} ${{ matrix.node }}\n",
     );
@@ -274,7 +274,7 @@ fn chooses_a_matrix_combination() {
 }
 
 #[test]
-fn pauses_before_steps_with_secrets() {
+fn pauses_before_secrets() {
     let project = Project::with_steps(
         "      - run: echo safe\n      - run: echo \"[$TOKEN]\"\n        env:\n          TOKEN: ${{ secrets.MY_TOKEN }}\n",
     );
@@ -286,7 +286,7 @@ fn pauses_before_steps_with_secrets() {
 }
 
 #[test]
-fn pauses_before_jobs_that_can_write() {
+fn pauses_before_writes() {
     let project = Project::new(
         "on: push\npermissions: {contents: write}\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo released\n",
     );
@@ -296,7 +296,7 @@ fn pauses_before_jobs_that_can_write() {
 }
 
 #[test]
-fn refuses_jobs_it_cannot_run() {
+fn refuses_services() {
     let project = Project::new(
         "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    services: {db: {image: postgres}}\n    steps: [{run: echo no}]\n",
     );
@@ -306,14 +306,14 @@ fn refuses_jobs_it_cannot_run() {
 }
 
 #[test]
-fn reports_values_it_does_not_know() {
+fn reports_unknown_contexts() {
     let run = Project::with_steps("      - run: echo ${{ needs.build.outputs.x }}\n").run("");
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));
     assert!(run.stderr.contains("needs is not known"), "{}", run.stderr);
 }
 
 #[test]
-fn skips_actions_that_need_github() {
+fn skips_checkout_and_cache() {
     let run = Project::with_steps(
         "      - uses: actions/checkout@v7\n      - uses: actions/cache@v5\n        with: {path: x, key: \"${{ hashFiles('x') }}\"}\n      - run: ls -A\n",
     )
@@ -369,7 +369,7 @@ runs:
 }
 
 #[test]
-fn stops_a_composite_action_at_its_first_error() {
+fn composite_stops_on_failure() {
     let project = Project::with_steps("      - uses: ./local\n");
     project.write(
         "local/action.yml",
@@ -385,7 +385,7 @@ fn stops_a_composite_action_at_its_first_error() {
 }
 
 #[test]
-fn runs_javascript_actions_and_their_cleanup() {
+fn runs_javascript_actions() {
     let project = Project::with_steps(
         r#"
       - id: js
@@ -423,7 +423,7 @@ console.log("::debug::hidden");
 }
 
 #[test]
-fn explains_actions_it_cannot_run() {
+fn reports_unusable_actions() {
     let project = Project::with_steps(
         "      - uses: docker://alpine\n      - uses: me/missing@v1\n      - run: echo done\n",
     );
@@ -449,7 +449,7 @@ fn runs_windows_shells() {
 }
 
 #[test]
-fn lists_the_steps_of_a_job() {
+fn lists_job_steps() {
     let project =
         Project::with_steps("      - name: build it\n        run: make\n      - uses: a/b@v1\n");
     let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
@@ -465,7 +465,7 @@ fn lists_the_steps_of_a_job() {
 
 #[test]
 #[cfg(windows)]
-fn leaves_the_installed_python_alone() {
+fn skips_setup_python() {
     let run = Project::with_steps("      - uses: actions/setup-python@v6\n").run("");
     assert_eq!(run.code, 0);
     assert!(
@@ -476,7 +476,7 @@ fn leaves_the_installed_python_alone() {
 }
 
 #[test]
-fn asks_before_running_downloaded_actions() {
+fn asks_before_downloads() {
     let project = Project::with_steps(
         "      - run: echo first\n      - uses: me/one@v1\n      - uses: me/two@v1\n",
     );
@@ -491,7 +491,7 @@ fn asks_before_running_downloaded_actions() {
 }
 
 #[test]
-fn opens_the_prompt_when_the_answer_is_no() {
+fn declining_opens_prompt() {
     let project = Project::with_steps("      - uses: me/one@v1\n      - run: echo second\n");
     let run = project.run("n\n:s\n:q\n");
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));
@@ -505,7 +505,7 @@ fn opens_the_prompt_when_the_answer_is_no() {
 }
 
 #[test]
-fn needs_a_typed_yes_for_secrets() {
+fn confirms_secrets() {
     let project = Project::with_steps("      - run: echo ${{ secrets.MY_TOKEN }}\n");
     let run = project.run_with(&[], "\n:q\n", &[("MY_TOKEN", "abc")]);
     assert_eq!((run.code, run.stdout.as_str()), (1, ""));

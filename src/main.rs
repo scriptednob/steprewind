@@ -157,9 +157,7 @@ fn run(cli: Cli) -> Result<i32> {
             Ok(0)
         }
         Command::Gc { workspace } => {
-            let cleanup = spinner::show("removing saved runs", || {
-                snapshot::remove_saved_runs(&workspace)
-            })?;
+            let cleanup = spinner::show("removing saved runs", || snapshot::gc(&workspace))?;
             match cleanup.removed {
                 0 => println!("no saved runs to remove"),
                 1 => println!("removed 1 saved run"),

@@ -57,8 +57,8 @@ pub struct Prompt {
 
 impl Prompt {
     pub fn new() -> Result<Self> {
-        let is_interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
-        let editor = is_interactive.then(DefaultEditor::new).transpose()?;
+        let interactive = io::stdin().is_terminal() && io::stdout().is_terminal();
+        let editor = interactive.then(DefaultEditor::new).transpose()?;
         Ok(Self { editor })
     }
 

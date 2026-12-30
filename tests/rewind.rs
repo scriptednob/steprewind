@@ -14,22 +14,22 @@ struct Run {
 
 impl Run {
     fn start(files: &[(&str, &str)], source: &str) -> Self {
-        Self::start_with_editor(files, source, "")
+        Self::with_editor(files, source, "")
     }
 
-    fn start_with_editor(files: &[(&str, &str)], source: &str, editor: &str) -> Self {
-        Self::start_with_env(files, source, &[("EDITOR", editor)])
+    fn with_editor(files: &[(&str, &str)], source: &str, editor: &str) -> Self {
+        Self::with_env(files, source, &[("EDITOR", editor)])
     }
 
-    fn start_with_breakpoints(source: &str, steps: &str) -> Self {
-        Self::start_with_options(&[], source, &["--break", steps], &[])
+    fn with_breakpoints(source: &str, steps: &str) -> Self {
+        Self::with_options(&[], source, &["--break", steps], &[])
     }
 
-    fn start_with_env(files: &[(&str, &str)], source: &str, variables: &[(&str, &str)]) -> Self {
-        Self::start_with_options(files, source, &[], variables)
+    fn with_env(files: &[(&str, &str)], source: &str, variables: &[(&str, &str)]) -> Self {
+        Self::with_options(files, source, &[], variables)
     }
 
-    fn start_with_options(
+    fn with_options(
         files: &[(&str, &str)],
         source: &str,
         options: &[&str],
@@ -106,7 +106,7 @@ impl Run {
 }
 
 #[test]
-fn restores_changed_created_and_deleted_files() {
+fn restores_files() {
     let mut run = Run::start(
         &[
             ("data/a.txt", "one\n"),
@@ -134,7 +134,7 @@ fn restores_changed_created_and_deleted_files() {
 }
 
 #[test]
-fn survives_in_place_writes_of_the_same_size() {
+fn restores_in_place_writes() {
     let mut run = Run::start(
         &[("data.bin", "aaaa")],
         "printf b | dd of=data.bin bs=1 seek=1 conv=notrunc 2>/dev/null\nprintf c | dd of=data.bin bs=1 seek=2 conv=notrunc 2>/dev/null\nfalse\n",
@@ -167,7 +167,7 @@ fn restores_modified_times() {
 }
 
 #[test]
-fn restores_variables_and_reruns_from_there() {
+fn restores_variables() {
     let mut run = Run::start(
         &[],
         "count=1\ncount=$((count + 1))\necho \"$count\" >> log\n[ -f ready ]\necho \"done $count\" >> log\n",
@@ -188,7 +188,7 @@ fn restores_variables_and_reruns_from_there() {
 }
 
 #[test]
-fn keeps_edits_made_while_paused() {
+fn keeps_paused_edits() {
     let mut run = Run::start(
         &[("config", "old"), ("unused", "x")],
         "mkdir out\necho 1 > out/log\ngrep -q new config\necho 2 > out/log\nfalse\n",
@@ -206,7 +206,7 @@ fn keeps_edits_made_while_paused() {
 }
 
 #[test]
-fn leaves_ignored_files_alone() {
+fn skips_ignored_files() {
     let mut run = Run::start(
         &[(".steprewindignore", "cache/\n"), ("cache/a", "1")],
         "echo 2 > cache/a\nmkdir -p out/cache\necho 3 > out/cache/b\nfalse\n",
@@ -217,7 +217,7 @@ fn leaves_ignored_files_alone() {
 }
 
 #[test]
-fn restores_read_only_files() {
+fn restores_readonly_files() {
     let mut run = Run::start(
         &[("a", "1")],
         "chmod a-w a\nchmod u+w a\nrm a\necho new > a\nchmod a-w a\necho b > b\nchmod a-w b\nfalse\n",
@@ -244,7 +244,7 @@ fn restores_read_only_files() {
 
 #[cfg(windows)]
 #[test]
-fn changes_nothing_when_a_file_is_locked() {
+fn refuses_locked_files() {
     use std::os::windows::fs::OpenOptionsExt;
 
     let mut run = Run::start(&[("a", "1"), ("b", "1")], "echo 2 > a\necho 2 > b\nfalse\n");
@@ -263,7 +263,7 @@ fn changes_nothing_when_a_file_is_locked() {
 }
 
 #[test]
-fn continue_skips_the_failed_step() {
+fn continue_skips_failed_step() {
     let run = Run::start(&[], "echo 1 > a\nfalse\necho 2 > b\n");
     let (code, output, dir) = run.finish(":continue");
     assert_eq!(code, 0);
@@ -272,7 +272,7 @@ fn continue_skips_the_failed_step() {
 }
 
 #[test]
-fn rejects_steps_that_have_not_run() {
+fn rewind_rejects_bad_steps() {
     let mut run = Run::start(&[], "true\nfalse\ntrue\n");
     assert!(
         run.command(":rewind 3")
@@ -285,7 +285,7 @@ fn rejects_steps_that_have_not_run() {
 }
 
 #[test]
-fn removes_snapshots_left_by_a_killed_run() {
+fn removes_stale_snapshots() {
     let mut run = Run::start(&[("a", "1")], "false\n");
     run.child.kill().unwrap();
     run.child.wait().unwrap();
@@ -302,7 +302,7 @@ fn removes_snapshots_left_by_a_killed_run() {
 }
 
 #[test]
-fn refuses_to_snapshot_the_home_folder() {
+fn refuses_home_folder() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("script.sh"), "true\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
@@ -316,7 +316,7 @@ fn refuses_to_snapshot_the_home_folder() {
 }
 
 #[test]
-fn edits_a_step_and_saves_it() {
+fn saves_edited_step() {
     let mut run = Run::start(
         &[],
         "name=world\r\n# greet\r\ngrep missing \"$name\"\r\necho end >> log\r\n",
@@ -334,7 +334,7 @@ fn edits_a_step_and_saves_it() {
     );
 }
 
-fn script_after_edit(answer: Option<&str>) -> String {
+fn edit_script(answer: Option<&str>) -> String {
     let mut run = Run::start(&[], "false\necho end\n");
     run.send(":e");
     run.send("true");
@@ -347,14 +347,14 @@ fn script_after_edit(answer: Option<&str>) -> String {
 }
 
 #[test]
-fn saves_edits_unless_declined() {
-    assert_eq!(script_after_edit(Some("")), "true\necho end\n");
-    assert_eq!(script_after_edit(Some("n")), "false\necho end\n");
+fn asks_to_save_edits() {
+    assert_eq!(edit_script(Some("")), "true\necho end\n");
+    assert_eq!(edit_script(Some("n")), "false\necho end\n");
 }
 
 #[test]
-fn does_not_save_edits_when_input_ends() {
-    assert_eq!(script_after_edit(None), "false\necho end\n");
+fn drops_edits_on_eof() {
+    assert_eq!(edit_script(None), "false\necho end\n");
 }
 
 #[test]
@@ -371,7 +371,7 @@ fn accepts_short_commands() {
 }
 
 #[test]
-fn does_not_overwrite_a_script_changed_during_the_run() {
+fn keeps_changed_script() {
     let mut run = Run::start(&[], "false\n");
     fs::write(run.path().join("script.sh"), "echo mine\n").unwrap();
     run.send(":edit");
@@ -383,7 +383,7 @@ fn does_not_overwrite_a_script_changed_during_the_run() {
 }
 
 #[test]
-fn rejects_edits_with_syntax_errors() {
+fn rejects_bad_edits() {
     let mut run = Run::start(&[], "false\n");
     run.send(":edit");
     let output = run.command("if true; then");
@@ -394,8 +394,8 @@ fn rejects_edits_with_syntax_errors() {
 }
 
 #[test]
-fn edits_blocks_in_the_chosen_editor() {
-    let mut run = Run::start_with_editor(
+fn edits_blocks_in_editor() {
+    let mut run = Run::with_editor(
         &[],
         "for i in 1 2; do\n  echo $i >> log\n  flase\ndone\necho end >> log\n",
         "perl -pi -e s/flase/true/",
@@ -409,7 +409,7 @@ fn edits_blocks_in_the_chosen_editor() {
 }
 
 #[test]
-fn prints_no_colour_when_piped() {
+fn no_colour_when_piped() {
     let mut run = Run::start(&[], "false\n");
     let output = run.command(":help") + &run.command(":steps") + &run.command(":rewind 1");
     let (_, rest, _) = run.finish(":continue");
@@ -417,7 +417,7 @@ fn prints_no_colour_when_piped() {
 }
 
 #[cfg(unix)]
-fn edit_with_programs(programs: &[&str]) -> String {
+fn edit_with(programs: &[&str]) -> String {
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let bin = TempDir::new().unwrap();
@@ -437,7 +437,7 @@ fn edit_with_programs(programs: &[&str]) -> String {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    let mut run = Run::start_with_env(
+    let mut run = Run::with_env(
         &[],
         "for i in 1; do\n  false\ndone\n",
         &[("PATH", bin.path().to_str().unwrap())],
@@ -449,11 +449,11 @@ fn edit_with_programs(programs: &[&str]) -> String {
 
 #[cfg(unix)]
 #[test]
-fn picks_the_first_available_editor() {
-    assert_eq!(edit_with_programs(&["editor", "nano", "vi"]), "editor\n");
-    assert_eq!(edit_with_programs(&["nano", "vi"]), "nano\n");
-    assert_eq!(edit_with_programs(&["vi"]), "vi\n");
-    assert!(edit_with_programs(&[]).contains("no editor found"));
+fn picks_default_editor() {
+    assert_eq!(edit_with(&["editor", "nano", "vi"]), "editor\n");
+    assert_eq!(edit_with(&["nano", "vi"]), "nano\n");
+    assert_eq!(edit_with(&["vi"]), "vi\n");
+    assert!(edit_with(&[]).contains("no editor found"));
 }
 
 fn diff_lines(output: &str) -> Vec<&str> {
@@ -464,7 +464,7 @@ fn diff_lines(output: &str) -> Vec<&str> {
 }
 
 #[test]
-fn shows_what_a_step_changed() {
+fn diff_shows_changes() {
     let mut run = Run::start(
         &[("edited.txt", "one\n"), ("old/deep.txt", "x\n")],
         "KEEP=1\nCOUNT=1 LABEL=old\n{ echo two >> edited.txt; rm -r old; mkdir -p new/empty; echo x > new/a; COUNT=2; unset LABEL; }\ntrue\nfalse\n",
@@ -491,7 +491,7 @@ fn shows_what_a_step_changed() {
 }
 
 #[test]
-fn shows_what_the_failed_step_changed() {
+fn diff_shows_failed_step() {
     let mut run = Run::start(
         &[],
         "A=1\nset -e\nif true; then\n  A=2\n  echo x > made\n  false\nfi\n",
@@ -502,7 +502,7 @@ fn shows_what_the_failed_step_changed() {
 }
 
 #[test]
-fn shows_changes_to_multiline_and_array_variables() {
+fn diff_multiline_and_arrays() {
     let mut run = Run::start(
         &[],
         "TEXT=$'a\\nb'\nLIST=(1 2)\nTEXT=$'a\\nc' LIST[1]=3\nexport TEXT\nfalse\n",
@@ -517,7 +517,7 @@ fn shows_changes_to_multiline_and_array_variables() {
 }
 
 #[test]
-fn diff_ignores_files_rewritten_with_the_same_content() {
+fn diff_ignores_same_content() {
     let mut run = Run::start(
         &[("a.txt", "same\n")],
         "echo same > a.txt\ntrue\necho new > b.txt\nfalse\n",
@@ -536,7 +536,7 @@ fn diff_ignores_files_rewritten_with_the_same_content() {
 }
 
 #[test]
-fn diff_rejects_steps_that_have_not_run() {
+fn diff_rejects_bad_steps() {
     let mut run = Run::start(&[], "true\nfalse\ntrue\n");
     assert!(run.command(":diff 3").contains("choose a step from 1 to 2"));
     assert!(run.command(":diff 0").contains("choose a step from 1 to 2"));
@@ -544,8 +544,8 @@ fn diff_rejects_steps_that_have_not_run() {
 }
 
 #[test]
-fn stops_before_a_breakpoint() {
-    let mut run = Run::start_with_breakpoints("A=1\necho x > made\nA=2\necho $A > end\n", "2,4");
+fn stops_at_breakpoints() {
+    let mut run = Run::with_breakpoints("A=1\necho x > made\nA=2\necho $A > end\n", "2,4");
     assert!(!run.path().join("made").exists());
     assert!(run.command(":diff").contains("+ $A: \"1\""));
     assert!(run.command(":diff 2").contains("choose a step from 1 to 1"));
@@ -567,8 +567,8 @@ fn stops_before_a_breakpoint() {
 }
 
 #[test]
-fn quitting_at_a_breakpoint_runs_the_exit_trap() {
-    let run = Run::start_with_breakpoints("trap 'echo x > cleaned' EXIT\necho x > made\n", "2");
+fn quit_runs_exit_trap() {
+    let run = Run::with_breakpoints("trap 'echo x > cleaned' EXIT\necho x > made\n", "2");
     let (code, _, dir) = run.finish(":quit");
     assert_eq!(code, 1);
     assert!(dir.path().join("cleaned").exists());
@@ -576,14 +576,14 @@ fn quitting_at_a_breakpoint_runs_the_exit_trap() {
 }
 
 #[test]
-fn diff_at_the_first_step_has_nothing_to_show() {
-    let mut run = Run::start_with_breakpoints("true\n", "1");
+fn diff_before_first_step() {
+    let mut run = Run::with_breakpoints("true\n", "1");
     assert!(run.command(":diff").contains("no step has run yet"));
 }
 
 #[test]
-fn edits_a_step_at_a_breakpoint() {
-    let mut run = Run::start_with_breakpoints("true\necho one > out\n", "2");
+fn edits_at_breakpoint() {
+    let mut run = Run::with_breakpoints("true\necho one > out\n", "2");
     run.send(":edit");
     let (code, output, dir) = run.finish("echo two > out");
     assert_eq!(code, 0, "{output}");
@@ -591,7 +591,7 @@ fn edits_a_step_at_a_breakpoint() {
 }
 
 #[test]
-fn continue_can_add_breakpoints() {
+fn continue_adds_breakpoints() {
     for command in [":c --break 3,5", ":c --break=3 --break 5"] {
         let mut run = Run::start(&[], "false\necho two > two\ntrue\necho four > four\ntrue\n");
 
@@ -608,7 +608,7 @@ fn continue_can_add_breakpoints() {
 }
 
 #[test]
-fn stops_right_after_a_skipped_step() {
+fn breaks_after_skipped_step() {
     let mut run = Run::start(&[], "false\necho two > two\n");
 
     assert!(
@@ -622,7 +622,7 @@ fn stops_right_after_a_skipped_step() {
 }
 
 #[test]
-fn continue_rejects_unusable_breakpoints() {
+fn continue_rejects_bad_breakpoints() {
     let mut run = Run::start(&[], "true\nfalse\ntrue\n");
 
     for command in [":c --break 1", ":c --break 2", ":c --break 4"] {
@@ -640,7 +640,7 @@ fn continue_rejects_unusable_breakpoints() {
 }
 
 #[test]
-fn rejects_breakpoints_outside_the_script() {
+fn rejects_bad_breakpoints() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("script.sh"), "echo x > made\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
@@ -653,11 +653,11 @@ fn rejects_breakpoints_outside_the_script() {
     assert!(!dir.path().join("made").exists());
 }
 
-fn start_with_keep(files: &[(&str, &str)], source: &str) -> Run {
-    Run::start_with_options(files, source, &["--keep"], &[])
+fn start_keep(files: &[(&str, &str)], source: &str) -> Run {
+    Run::with_options(files, source, &["--keep"], &[])
 }
 
-fn collect_garbage(dir: &Path) -> String {
+fn gc(dir: &Path) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
         .arg("gc")
         .current_dir(dir)
@@ -668,8 +668,8 @@ fn collect_garbage(dir: &Path) -> String {
 }
 
 #[test]
-fn keeps_the_files_from_before_each_step() {
-    let run = start_with_keep(
+fn keeps_snapshots() {
+    let run = start_keep(
         &[("notes", "old"), ("docs/guide", "text")],
         "echo new > notes\nrm docs/guide\nA=1\nfalse\n",
     );
@@ -692,8 +692,8 @@ fn keeps_the_files_from_before_each_step() {
 }
 
 #[test]
-fn later_runs_leave_kept_snapshots_alone() {
-    let (_, _, dir) = start_with_keep(&[], "false\n").finish(":q");
+fn later_runs_keep_snapshots() {
+    let (_, _, dir) = start_keep(&[], "false\n").finish(":q");
     for (options, kept_count) in [(vec!["run"], 1), (vec!["run", "--keep"], 2)] {
         let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
             .args(options)
@@ -709,26 +709,26 @@ fn later_runs_leave_kept_snapshots_alone() {
         }
     }
 
-    assert_eq!(collect_garbage(dir.path()), "removed 2 saved runs\n");
+    assert_eq!(gc(dir.path()), "removed 2 saved runs\n");
     assert!(!dir.path().join(".steprewind").exists());
-    assert_eq!(collect_garbage(dir.path()), "no saved runs to remove\n");
+    assert_eq!(gc(dir.path()), "no saved runs to remove\n");
 }
 
 #[test]
-fn gc_removes_a_killed_run() {
+fn gc_removes_killed_runs() {
     let mut run = Run::start(&[], "false\n");
     run.child.kill().unwrap();
     run.child.wait().unwrap();
 
-    assert_eq!(collect_garbage(run.path()), "removed 1 saved run\n");
+    assert_eq!(gc(run.path()), "removed 1 saved run\n");
     assert!(!run.path().join(".steprewind").exists());
 }
 
 #[test]
-fn gc_leaves_a_running_script_alone() {
+fn gc_skips_running_scripts() {
     let mut run = Run::start(&[("a", "old")], "echo new > a\nfalse\n");
 
-    let output = collect_garbage(run.path());
+    let output = gc(run.path());
     assert_eq!(output, "no saved runs to remove\nleft 1 still running\n");
 
     run.command(":rw 1");

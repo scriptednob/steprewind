@@ -60,7 +60,7 @@ impl Entry {
         }
         match (&self.blob, &other.blob) {
             (Some(blob), Some(other_blob)) => {
-                blob != other_blob && !has_same_bytes(blob, other_blob).unwrap_or(false)
+                blob != other_blob && !same_bytes(blob, other_blob).unwrap_or(false)
             }
             _ => true,
         }
@@ -333,7 +333,7 @@ impl Workspace {
             if let Ok(Some(kind)) = read_kind(&self.root.join(path)) {
                 restored.insert((*path).clone(), Entry { kind, blob: None });
                 if let Some(entry) = restored.get_mut(*path)
-                    && has_same_content(&entry.kind, &saved.kind)
+                    && same_content(&entry.kind, &saved.kind)
                 {
                     entry.blob.clone_from(&saved.blob);
                 }
@@ -535,7 +535,7 @@ impl Store {
         let base = root.join(STORE_DIR);
         fs::create_dir_all(&base).with_context(|| format!("cannot create {}", base.display()))?;
         fs::write(base.join(".gitignore"), "*\n")?;
-        remove_abandoned_runs(&base)?;
+        remove_stale(&base)?;
 
         let started = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
         let path = base.join(format!("{started}-{}", std::process::id()));
@@ -583,7 +583,7 @@ pub struct Cleanup {
     pub in_use: usize,
 }
 
-pub fn remove_saved_runs(root: &Path) -> Result<Cleanup> {
+pub fn gc(root: &Path) -> Result<Cleanup> {
     let root = std::path::absolute(root)?;
     if !root.is_dir() {
         bail!("workspace not found: {}", root.display());
@@ -596,7 +596,7 @@ pub fn remove_saved_runs(root: &Path) -> Result<Cleanup> {
         });
     }
 
-    let mut cleanup = remove_abandoned_runs(&base)?;
+    let mut cleanup = remove_stale(&base)?;
     for entry in fs::read_dir(&base)? {
         let entry = entry?;
         let is_kept = entry.file_name().to_string_lossy().starts_with(KEPT_PREFIX);
@@ -620,7 +620,7 @@ fn remove_run(path: &Path) -> Result<()> {
     fs::remove_dir_all(path).with_context(|| format!("cannot remove {}", path.display()))
 }
 
-fn remove_abandoned_runs(base: &Path) -> Result<Cleanup> {
+fn remove_stale(base: &Path) -> Result<Cleanup> {
     let mut cleanup = Cleanup {
         removed: 0,
         in_use: 0,
@@ -663,7 +663,7 @@ fn read_kind(path: &Path) -> std::io::Result<Option<Kind>> {
     Ok(Some(kind))
 }
 
-fn has_same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
+fn same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
     let mut left = BufReader::new(File::open(left)?);
     let mut right = BufReader::new(File::open(right)?);
     loop {
@@ -680,7 +680,7 @@ fn has_same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn has_same_content(left: &Kind, right: &Kind) -> bool {
+fn same_content(left: &Kind, right: &Kind) -> bool {
     match (left, right) {
         (
             Kind::File { len, modified, .. },

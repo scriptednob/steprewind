@@ -51,7 +51,7 @@ struct Frame {
     steps: Map<String, Value>,
     inputs: Option<Map<String, Value>>,
     action_path: String,
-    has_failed: bool,
+    failed: bool,
     depth: usize,
 }
 
@@ -83,12 +83,12 @@ impl<'a> JobSession<'a> {
         }
         fs::write(dir.path().join("event.json"), "{}")?;
 
-        let system = match env::consts::OS {
+        let os = match env::consts::OS {
             "windows" => "Windows",
             "macos" => "macOS",
             _ => "Linux",
         };
-        let architecture = match env::consts::ARCH {
+        let arch = match env::consts::ARCH {
             "aarch64" => "ARM64",
             "x86_64" => "X64",
             "x86" => "X86",
@@ -97,8 +97,8 @@ impl<'a> JobSession<'a> {
         job.contexts.insert(
             "runner".to_owned(),
             json!({
-                "os": system,
-                "arch": architecture,
+                "os": os,
+                "arch": arch,
                 "name": "steprewind",
                 "environment": "self-hosted",
                 "temp": dir.path().join("temp"),
@@ -138,15 +138,11 @@ impl<'a> JobSession<'a> {
             contexts.insert("inputs".to_owned(), inputs.clone().into());
         }
         contexts["github"]["action_path"] = json!(frame.action_path);
-        let status = if frame.has_failed {
-            "failure"
-        } else {
-            "success"
-        };
+        let status = if frame.failed { "failure" } else { "success" };
         contexts["job"]["status"] = json!(status);
         Scope {
             contexts,
-            has_failed: frame.has_failed,
+            failed: frame.failed,
         }
     }
 
@@ -167,15 +163,11 @@ impl<'a> JobSession<'a> {
 
         let mut effects = Effects::default();
         let result = match &step.task {
-            Task::Run {
-                script,
-                shell,
-                directory,
-            } => self.run_script(
+            Task::Run { script, shell, dir } => self.run_script(
                 &scope,
                 script,
                 shell.as_deref(),
-                directory.as_deref(),
+                dir.as_deref(),
                 frame,
                 &step_env,
                 &mut effects,
@@ -208,7 +200,7 @@ impl<'a> JobSession<'a> {
         scope: &Scope,
         script: &str,
         shell: Option<&str>,
-        directory: Option<&str>,
+        dir: Option<&str>,
         frame: &Frame,
         env: &Env,
         effects: &mut Effects,
@@ -223,19 +215,19 @@ impl<'a> JobSession<'a> {
             .or_else(|| default(&self.job.shell))
             .map(|shell| scope.expand(&shell))
             .transpose()?;
-        let directory = directory
+        let dir = dir
             .map(str::to_owned)
-            .or_else(|| default(&self.job.directory))
-            .map(|directory| scope.expand(&directory))
+            .or_else(|| default(&self.job.dir))
+            .map(|dir| scope.expand(&dir))
             .transpose()?
             .unwrap_or_default();
 
         let mut command = self.script_command(shell.as_deref(), &scope.expand(script)?)?;
-        let directory = self.workspace.join(directory);
-        if !directory.is_dir() {
-            bail!("no such folder: {}", directory.display());
+        let dir = self.workspace.join(dir);
+        if !dir.is_dir() {
+            bail!("no such folder: {}", dir.display());
         }
-        command.current_dir(directory);
+        command.current_dir(dir);
         self.launch(command, frame, env, effects)
     }
 
@@ -247,7 +239,7 @@ impl<'a> JobSession<'a> {
         };
         let shell = match shell {
             Some(shell) => shell,
-            None if self.job.is_for_windows => "pwsh",
+            None if self.job.windows => "pwsh",
             None => "bash -e {0}",
         };
         Ok(match shell {
@@ -481,7 +473,7 @@ impl<'a> JobSession<'a> {
             eprintln!("  {NOTICE}skipped, {name} only works on GitHub's servers{NOTICE:#}");
             return Ok(0);
         }
-        if reference.replaces_installed_python() {
+        if reference.replaces_python() {
             eprintln!(
                 "  {NOTICE}skipped, {name} can replace the Python on this PC, so yours is used instead{NOTICE:#}"
             );
@@ -492,19 +484,19 @@ impl<'a> JobSession<'a> {
             return self.check_out(&given);
         }
 
-        let (directory, repository, version) = match reference {
+        let (dir, repository, version) = match reference {
             Reference::Docker => bail!("{name} runs in Docker, which steprewind cannot do"),
             Reference::Local(path) => (self.workspace.join(path), String::new(), String::new()),
             Reference::Remote {
                 repository,
-                directory,
+                dir,
                 version,
             } => {
                 let root = self.fetch(&repository, &version)?;
-                (root.join(directory), repository, version)
+                (root.join(dir), repository, version)
             }
         };
-        let action = Action::load(directory)?;
+        let action = Action::load(dir)?;
 
         let mut inputs = Map::new();
         for (name, input) in object(action.data.get("inputs")) {
@@ -538,10 +530,7 @@ impl<'a> JobSession<'a> {
         action_env.insert("GITHUB_ACTION_REPOSITORY".to_owned(), repository);
         action_env.insert("GITHUB_ACTION_REF".to_owned(), version);
 
-        let script = |key: &str| {
-            runs.get(key)
-                .map(|path| action.directory.join(to_text(path)))
-        };
+        let script = |key: &str| runs.get(key).map(|path| action.dir.join(to_text(path)));
         let mut code = 0;
         if let Some(pre) = script("pre")
             && scope.is_met(runs.get("pre-if"), "always()")?
@@ -592,7 +581,7 @@ impl<'a> JobSession<'a> {
         let mut frame = Frame {
             env: parent.env.clone(),
             inputs: Some(inputs),
-            action_path: action.directory.to_string_lossy().into_owned(),
+            action_path: action.dir.to_string_lossy().into_owned(),
             depth: parent.depth + 1,
             ..Frame::default()
         };
@@ -612,7 +601,7 @@ impl<'a> JobSession<'a> {
             eprintln!("  {MUTED}> {title}{MUTED:#}");
             let code = self.run(&step, &mut frame)?;
             if code != 0 {
-                frame.has_failed = true;
+                frame.failed = true;
                 last_code = code;
             }
         }
@@ -756,7 +745,7 @@ impl Program for JobSession<'_> {
             .filter(|_| step.index == 1)
             .into_iter()
             .collect();
-        let mut is_risky = !reasons.is_empty();
+        let mut risky = !reasons.is_empty();
         let downloads = self.downloads();
         if downloads
             .first()
@@ -776,7 +765,7 @@ impl Program for JobSession<'_> {
             .filter(|name| name != "GITHUB_TOKEN")
             .collect();
         if !secrets.is_empty() {
-            is_risky = true;
+            risky = true;
             reasons.push(format!(
                 "step {} uses the secret {}",
                 step.index,
@@ -785,7 +774,7 @@ impl Program for JobSession<'_> {
         }
         (!reasons.is_empty()).then(|| Question {
             text: reasons.join("\n"),
-            default: !is_risky,
+            default: !risky,
         })
     }
 
@@ -814,7 +803,7 @@ impl Program for JobSession<'_> {
         while let Some(cleanup) = self.state.cleanups.pop() {
             let frame = Frame {
                 steps: self.state.steps.clone(),
-                has_failed: last_code != 0,
+                failed: last_code != 0,
                 ..Frame::default()
             };
             let scope = self.scope(&frame, &cleanup.env);
@@ -849,7 +838,7 @@ impl Program for JobSession<'_> {
         };
         let is_bash = match shell.as_ref().or(self.job.shell.as_ref()) {
             Some(shell) => shell == "bash" || shell == "sh",
-            None => !self.job.is_for_windows,
+            None => !self.job.windows,
         };
         if is_bash {
             check_syntax(self.shell, "step.sh", &blank_expressions(command))?;
