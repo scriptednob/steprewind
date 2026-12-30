@@ -1,6 +1,6 @@
 {
   "name": "steprewind",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "A command-line debugger for shell scripts that lets you rewind when a step fails.",
   "license": "MIT",
   "repository": {
