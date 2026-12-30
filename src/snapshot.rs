@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 use std::thread::{self, available_parallelism};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anstream::eprintln;
 use anyhow::{Context, Result, bail};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::diff::Change;
+use crate::spinner;
 use crate::style::NOTICE;
 
 const STORE_DIR: &str = ".steprewind";
@@ -381,10 +381,10 @@ impl Workspace {
                     (Kind::File { .. }, None) => {}
                     (Kind::Link { target, is_dir }, _) => {
                         if let Err(error) = create_link(target, &kept_path, *is_dir) {
-                            eprintln!(
+                            spinner::print_above(format_args!(
                                 "{NOTICE}warning:{NOTICE:#} cannot keep link {}: {error}",
                                 path.display()
-                            );
+                            ));
                         }
                     }
                 }
@@ -471,10 +471,10 @@ impl Workspace {
                 Ok(()) => (path, Some(blob)),
                 Err(error) => {
                     if self.unsaved.insert(path.clone()) {
-                        eprintln!(
+                        spinner::print_above(format_args!(
                             "{NOTICE}warning:{NOTICE:#} cannot save {}, it will not be rewound: {error}",
                             path.display()
-                        );
+                        ));
                     }
                     (path, None)
                 }
@@ -513,10 +513,10 @@ impl Workspace {
             (Kind::File { .. }, None) => {}
             (Kind::Link { target, is_dir }, _) => {
                 if let Err(error) = create_link(target, &full_path, *is_dir) {
-                    eprintln!(
+                    spinner::print_above(format_args!(
                         "{NOTICE}warning:{NOTICE:#} cannot restore link {}: {error}",
                         path.display()
-                    );
+                    ));
                 }
             }
         }
@@ -568,10 +568,10 @@ impl Drop for Store {
     fn drop(&mut self) {
         self.lock.take();
         if let Err(error) = fs::remove_dir_all(&self.path) {
-            eprintln!(
+            spinner::print_above(format_args!(
                 "{NOTICE}warning:{NOTICE:#} cannot remove {}: {error}",
                 self.path.display()
-            );
+            ));
             return;
         }
         remove_empty_store(&self.base);

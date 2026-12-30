@@ -115,11 +115,15 @@ impl Prompt {
         }
     }
 
-    pub fn confirm(&mut self, question: &str) -> Result<bool> {
-        match self.read(&format!("{question} [Y/n] "), QUESTION, "")? {
+    pub fn confirm(&mut self, question: &str, default: bool) -> Result<bool> {
+        let choices = if default { "[Y/n]" } else { "[y/N]" };
+        match self.read(&format!("{question} {choices} "), QUESTION, "")? {
             Input::Line(line) => {
                 let answer = line.trim().to_lowercase();
-                Ok(matches!(answer.as_str(), "" | "y" | "yes"))
+                Ok(match answer.as_str() {
+                    "" => default,
+                    answer => matches!(answer, "y" | "yes"),
+                })
             }
             Input::Interrupted | Input::End => Ok(false),
         }

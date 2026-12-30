@@ -281,7 +281,7 @@ fn pauses_before_steps_with_secrets() {
     let run = project.run_with(&[], "", &[("MY_TOKEN", "abc")]);
     assert_eq!(run.stdout, "safe\n", "{}", run.stderr);
     assert!(run.stderr.contains("uses the secret MY_TOKEN"));
-    let run = project.run_with(&[], ":c\n", &[("MY_TOKEN", "abc")]);
+    let run = project.run_with(&[], "y\n", &[("MY_TOKEN", "abc")]);
     assert_eq!(run.stdout, "safe\n[abc]\n");
 }
 
@@ -364,7 +364,7 @@ runs:
         "local/action.yml",
         "runs:\n  using: composite\n  steps:\n    - run: echo local\n      shell: sh\n",
     );
-    let run = project.run(":c\n");
+    let run = project.run("\n");
     assert_eq!(run.stdout, "local\nhello Ada test yes\n", "{}", run.stderr);
 }
 
@@ -413,7 +413,7 @@ console.log("::debug::hidden");
             ("post.js", "console.log('post', process.env.STATE_seen);\n"),
         ],
     );
-    let run = project.run(":c\n");
+    let run = project.run("\n");
     assert_eq!(
         run.stdout, "main hi 5\nfile a\nb\npost yes\n",
         "{}",
@@ -427,7 +427,7 @@ fn explains_actions_it_cannot_run() {
     let project = Project::with_steps(
         "      - uses: docker://alpine\n      - uses: me/missing@v1\n      - run: echo done\n",
     );
-    let run = project.run(":c\n:c\n:c\n");
+    let run = project.run(":c\n\n:c\n");
     assert!(run.stderr.contains("runs in Docker"), "{}", run.stderr);
     assert!(run.stderr.contains("cannot download"), "{}", run.stderr);
     assert_eq!(run.stdout, "done\n");
@@ -487,5 +487,27 @@ fn asks_before_running_downloaded_actions() {
         "{}",
         run.stderr
     );
-    assert!(!run.stderr.contains("downloading"), "{}", run.stderr);
+    assert!(!run.stderr.contains("downloaded"), "{}", run.stderr);
+}
+
+#[test]
+fn opens_the_prompt_when_the_answer_is_no() {
+    let project = Project::with_steps("      - uses: me/one@v1\n      - run: echo second\n");
+    let run = project.run("n\n:s\n:q\n");
+    assert_eq!((run.code, run.stdout.as_str()), (1, ""));
+    assert!(run.stderr.contains("continue? [Y/n]"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("stopped before step 1/2"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("echo second"), "{}", run.stderr);
+}
+
+#[test]
+fn needs_a_typed_yes_for_secrets() {
+    let project = Project::with_steps("      - run: echo ${{ secrets.MY_TOKEN }}\n");
+    let run = project.run_with(&[], "\n:q\n", &[("MY_TOKEN", "abc")]);
+    assert_eq!((run.code, run.stdout.as_str()), (1, ""));
+    assert!(run.stderr.contains("continue? [y/N]"), "{}", run.stderr);
 }

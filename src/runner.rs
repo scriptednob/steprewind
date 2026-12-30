@@ -13,6 +13,7 @@ use crate::program::{Outcome, Program};
 use crate::prompt::{Action, Prompt};
 use crate::shell::Shell;
 use crate::snapshot::{Snapshot, Workspace};
+use crate::spinner;
 use crate::style::{FAILURE, MUTED, NOTICE, STEP, SUCCESS, TITLE};
 
 pub struct Options {
@@ -78,6 +79,7 @@ pub fn run(
         runner.keep_snapshots()?;
     }
     runner.offer_to_save()?;
+    spinner::show("cleaning up", || drop(runner));
     Ok(code)
 }
 
@@ -89,9 +91,7 @@ impl<P: Program> Runner<'_, P> {
         while let Some(step) = self.steps.get(self.next).cloned() {
             self.save_checkpoint()?;
             let was_resumed = std::mem::take(&mut self.is_resumed);
-            let reason = self.program.reason_to_pause(&step);
-            let must_pause = reason.is_some() || self.breakpoints.contains(&step.index);
-            if !was_resumed && must_pause {
+            if !was_resumed && !self.may_start(&step)? {
                 eprintln!(
                     "\n{NOTICE}stopped before step {}/{total}{NOTICE:#}\n  {MUTED}{}:{}:{MUTED:#} {}",
                     step.index,
@@ -99,9 +99,6 @@ impl<P: Program> Runner<'_, P> {
                     step.line,
                     step.title
                 );
-                if let Some(reason) = reason {
-                    eprintln!("{NOTICE}{reason}{NOTICE:#}");
-                }
                 if self.pause(false)? {
                     continue;
                 }
@@ -156,12 +153,21 @@ impl<P: Program> Runner<'_, P> {
         Ok(code)
     }
 
+    fn may_start(&mut self, step: &Step) -> Result<bool> {
+        let has_breakpoint = self.breakpoints.contains(&step.index);
+        let Some(question) = self.program.question(step) else {
+            return Ok(!has_breakpoint);
+        };
+        eprintln!("\n{NOTICE}{}{NOTICE:#}", question.text);
+        Ok(!has_breakpoint && self.prompt.confirm("continue?", question.default)?)
+    }
+
     fn save_checkpoint(&mut self) -> Result<()> {
         let Some(workspace) = &mut self.workspace else {
             return Ok(());
         };
         let started = Instant::now();
-        let files = workspace.save()?;
+        let files = spinner::show("saving files", || workspace.save())?;
         if self.checkpoints.is_empty() {
             eprintln!(
                 "{MUTED}saved {} files ({:.1} MB) from {} in {:.1}s{MUTED:#}",
@@ -186,7 +192,7 @@ impl<P: Program> Runner<'_, P> {
         };
         if has_failed {
             self.after_failure = Some(Checkpoint {
-                files: workspace.mark()?,
+                files: spinner::show("checking what changed", || workspace.mark())?,
                 state: self.program.state()?,
             });
         }
@@ -296,10 +302,11 @@ impl<P: Program> Runner<'_, P> {
             .iter()
             .map(|checkpoint| &checkpoint.files)
             .collect();
-        eprintln!("\n{MUTED}keeping snapshots, this can take a while in a big folder{MUTED:#}");
-        let path = workspace.keep(&snapshots)?;
+        let path = spinner::show("keeping snapshots, this can take a while", || {
+            workspace.keep(&snapshots)
+        })?;
         eprintln!(
-            "{SUCCESS}kept the files from before each step in {}{SUCCESS:#}\n{MUTED}remove them with steprewind gc{MUTED:#}",
+            "\n{SUCCESS}kept the files from before each step in {}{SUCCESS:#}\n{MUTED}remove them with steprewind gc{MUTED:#}",
             path.display()
         );
         Ok(())
@@ -320,7 +327,7 @@ impl<P: Program> Runner<'_, P> {
         }
         if !self
             .prompt
-            .confirm(&format!("save to {}?", self.program.name()))?
+            .confirm(&format!("save to {}?", self.program.name()), true)?
         {
             return Ok(());
         }
@@ -352,7 +359,7 @@ impl<P: Program> Runner<'_, P> {
 
         let started = Instant::now();
         let checkpoint = &self.checkpoints[number - 1];
-        let changed = workspace.restore(&checkpoint.files)?;
+        let changed = spinner::show("restoring files", || workspace.restore(&checkpoint.files))?;
         self.program.restore_state(&checkpoint.state)?;
         self.next = number - 1;
         self.skipped.retain(|&position| position < number - 1);
@@ -372,7 +379,9 @@ impl<P: Program> Runner<'_, P> {
             .iter_mut()
             .chain(&mut self.after_failure)
             .map(|checkpoint| &mut checkpoint.files);
-        for path in workspace.adopt_edits(snapshots)? {
+        for path in spinner::show("checking for your changes", || {
+            workspace.adopt_edits(snapshots)
+        })? {
             eprintln!(
                 "{NOTICE}keeping your change to {}{NOTICE:#}",
                 path.display()

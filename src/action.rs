@@ -133,9 +133,10 @@ pub fn download(shell: &Shell, url: &str, version: &str, target: &Path) -> Resul
         &["fetch", "-q", "--depth", "1", "--", url, version],
         &["checkout", "-q", "FETCH_HEAD"],
     ] {
-        let status = git(args).status().context("cannot start git")?;
-        if !status.success() {
-            bail!("cannot download {url} at {version}");
+        let output = git(args).output().context("cannot start git")?;
+        if !output.status.success() {
+            let reason = String::from_utf8_lossy(&output.stderr);
+            bail!("cannot download {url} at {version}\n{}", reason.trim());
         }
     }
     Ok(())

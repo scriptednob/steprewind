@@ -10,6 +10,11 @@ pub enum Outcome {
     Replaced { code: i32 },
 }
 
+pub struct Question {
+    pub text: String,
+    pub default: bool,
+}
+
 pub trait Program {
     type State: Clone;
 
@@ -17,7 +22,7 @@ pub trait Program {
     fn state(&self) -> Result<Self::State>;
     fn restore_state(&mut self, state: &Self::State) -> Result<()>;
     fn variables(&self, state: &Self::State) -> Result<Variables>;
-    fn reason_to_pause(&self, step: &Step) -> Option<String>;
+    fn question(&self, step: &Step) -> Option<Question>;
     fn run_step(&mut self, step: &Step) -> Result<Outcome>;
     fn finish(&mut self, code: i32) -> Result<i32>;
     fn check_command(&self, step: &Step, command: &str) -> Result<()>;

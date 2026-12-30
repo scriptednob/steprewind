@@ -17,8 +17,9 @@ use crate::action::{self, Action, Reference};
 use crate::diff::Variables;
 use crate::expression::{Scope, blank_expressions, find_key, is_true, to_text};
 use crate::parser::{Step, check_syntax, forward_slashes};
-use crate::program::{Outcome, Program};
+use crate::program::{Outcome, Program, Question};
 use crate::shell::Shell;
+use crate::spinner;
 use crate::style::{FAILURE, MUTED, NOTICE};
 use crate::workflow::{Job, JobStep, Task, Workflow, find_names, object};
 
@@ -645,14 +646,22 @@ impl<'a> JobSession<'a> {
             .join(repository)
             .join(version.replace('/', "_"));
         if !target.exists() {
-            eprintln!("  {MUTED}downloading {repository}@{version}{MUTED:#}");
-            let result = action::download(self.shell, &self.url(repository), version, &target);
+            let result = self.download(repository, version, &target);
             if result.is_err() {
                 let _ = fs::remove_dir_all(&target);
             }
             result?;
         }
         Ok(target)
+    }
+
+    fn download(&self, repository: &str, version: &str, target: &Path) -> Result<()> {
+        let url = self.url(repository);
+        spinner::show(&format!("downloading {repository}"), || {
+            action::download(self.shell, &url, version, target)
+        })?;
+        eprintln!("  {MUTED}downloaded {repository}@{version}{MUTED:#}");
+        Ok(())
     }
 
     fn url(&self, repository: &str) -> String {
@@ -691,7 +700,7 @@ impl<'a> JobSession<'a> {
         if version.starts_with('-') || repository.starts_with('-') {
             bail!("cannot check out {repository} at {version}");
         }
-        action::download(self.shell, &self.url(&repository), &version, &target)?;
+        self.download(&repository, &version, &target)?;
         Ok(0)
     }
 }
@@ -730,7 +739,7 @@ impl Program for JobSession<'_> {
         Ok(variables)
     }
 
-    fn reason_to_pause(&self, step: &Step) -> Option<String> {
+    fn question(&self, step: &Step) -> Option<Question> {
         let job_step = self.job.steps.get(step.index - 1)?;
         let mut text = step.source.clone();
         text.push_str(&json!(job_step.env).to_string());
@@ -747,6 +756,7 @@ impl Program for JobSession<'_> {
             .filter(|_| step.index == 1)
             .into_iter()
             .collect();
+        let mut is_risky = !reasons.is_empty();
         let downloads = self.downloads();
         if downloads
             .first()
@@ -754,10 +764,10 @@ impl Program for JobSession<'_> {
         {
             let names: Vec<String> = downloads
                 .iter()
-                .map(|(_, name)| format!("\n  {name}"))
+                .map(|(_, name)| format!("  {name}\n"))
                 .collect();
             reasons.push(format!(
-                "this job runs these actions from GitHub, they can install things on your PC that a rewind cannot undo{}",
+                "this job downloads and runs code from GitHub:\n{}it can install things on your PC, and rewinding will not undo that",
                 names.concat()
             ));
         }
@@ -766,9 +776,17 @@ impl Program for JobSession<'_> {
             .filter(|name| name != "GITHUB_TOKEN")
             .collect();
         if !secrets.is_empty() {
-            reasons.push(format!("this step uses the secret {}", secrets.join(", ")));
+            is_risky = true;
+            reasons.push(format!(
+                "step {} uses the secret {}",
+                step.index,
+                secrets.join(", ")
+            ));
         }
-        (!reasons.is_empty()).then(|| reasons.join("\n"))
+        (!reasons.is_empty()).then(|| Question {
+            text: reasons.join("\n"),
+            default: !is_risky,
+        })
     }
 
     fn run_step(&mut self, step: &Step) -> Result<Outcome> {

@@ -8,7 +8,7 @@ use tempfile::TempDir;
 
 use crate::diff::Variables;
 use crate::parser::{Script, Step, check_syntax, forward_slashes};
-use crate::program::{Outcome, Program};
+use crate::program::{Outcome, Program, Question};
 use crate::shell::Shell;
 
 const PRELUDE: &str = include_str!("scripts/prelude.sh");
@@ -167,7 +167,7 @@ impl Program for Session<'_> {
         self.launch("cleanup.sh")
     }
 
-    fn reason_to_pause(&self, _step: &Step) -> Option<String> {
+    fn question(&self, _step: &Step) -> Option<Question> {
         None
     }
 
