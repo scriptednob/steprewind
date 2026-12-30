@@ -652,3 +652,85 @@ fn rejects_breakpoints_outside_the_script() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("choose a step from 1 to 1"));
     assert!(!dir.path().join("made").exists());
 }
+
+fn start_with_keep(files: &[(&str, &str)], source: &str) -> Run {
+    Run::start_with_options(files, source, &["--keep"], &[])
+}
+
+fn collect_garbage(dir: &Path) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+        .arg("gc")
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn keeps_the_files_from_before_each_step() {
+    let run = start_with_keep(
+        &[("notes", "old"), ("docs/guide", "text")],
+        "echo new > notes\nrm docs/guide\nA=1\nfalse\n",
+    );
+    let (code, output, dir) = run.finish(":q");
+    assert_eq!(code, 1);
+    assert!(output.contains("kept the files from before each step"));
+
+    let kept = dir.path().join(".steprewind/kept-1");
+    let read = |path: &str| fs::read_to_string(kept.join(path)).unwrap();
+    assert_eq!(read("step-1/notes"), "old");
+    assert_eq!(read("step-1/docs/guide"), "text");
+    assert_eq!(read("step-2/notes"), "new\n");
+    assert_eq!(read("step-2/docs/guide"), "text");
+    assert!(kept.join("steps-3-to-4/docs").is_dir());
+    assert!(!kept.join("steps-3-to-4/docs/guide").exists());
+    assert_eq!(fs::read_dir(&kept).unwrap().count(), 3);
+
+    let names = fs::read_dir(dir.path().join(".steprewind")).unwrap();
+    assert_eq!(names.count(), 2);
+}
+
+#[test]
+fn later_runs_leave_kept_snapshots_alone() {
+    let (_, _, dir) = start_with_keep(&[], "false\n").finish(":q");
+    for (options, kept_count) in [(vec!["run"], 1), (vec!["run", "--keep"], 2)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_steprewind"))
+            .args(options)
+            .arg("script.sh")
+            .current_dir(dir.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&output.stderr).contains("saved 1 files"));
+        for number in 1..=kept_count {
+            let kept = dir.path().join(format!(".steprewind/kept-{number}"));
+            assert!(kept.join("step-1/script.sh").exists());
+        }
+    }
+
+    assert_eq!(collect_garbage(dir.path()), "removed 2 saved runs\n");
+    assert!(!dir.path().join(".steprewind").exists());
+    assert_eq!(collect_garbage(dir.path()), "no saved runs to remove\n");
+}
+
+#[test]
+fn gc_removes_a_killed_run() {
+    let mut run = Run::start(&[], "false\n");
+    run.child.kill().unwrap();
+    run.child.wait().unwrap();
+
+    assert_eq!(collect_garbage(run.path()), "removed 1 saved run\n");
+    assert!(!run.path().join(".steprewind").exists());
+}
+
+#[test]
+fn gc_leaves_a_running_script_alone() {
+    let mut run = Run::start(&[("a", "old")], "echo new > a\nfalse\n");
+
+    let output = collect_garbage(run.path());
+    assert_eq!(output, "no saved runs to remove\nleft 1 still running\n");
+
+    run.command(":rw 1");
+    assert_eq!(run.read("a"), "old");
+}

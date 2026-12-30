@@ -42,6 +42,7 @@ pub fn run(
     args: &[String],
     workspace: Option<&Path>,
     breakpoints: &[usize],
+    keep: bool,
 ) -> Result<i32> {
     let total = script.steps.len();
     if let Some(number) = breakpoints
@@ -66,6 +67,9 @@ pub fn run(
         next: 0,
     };
     let code = runner.run()?;
+    if keep {
+        runner.keep_snapshots()?;
+    }
     runner.offer_to_save()?;
     Ok(code)
 }
@@ -260,6 +264,24 @@ impl Runner<'_> {
         step.set_command(edited);
         self.edited.insert(self.next);
         Ok(true)
+    }
+
+    fn keep_snapshots(&self) -> Result<()> {
+        let Some(workspace) = &self.workspace else {
+            return Ok(());
+        };
+        let snapshots: Vec<&Snapshot> = self
+            .checkpoints
+            .iter()
+            .map(|checkpoint| &checkpoint.files)
+            .collect();
+        eprintln!("\n{MUTED}keeping snapshots, this can take a while in a big folder{MUTED:#}");
+        let path = workspace.keep(&snapshots)?;
+        eprintln!(
+            "{SUCCESS}kept the files from before each step in {}{SUCCESS:#}\n{MUTED}remove them with steprewind gc{MUTED:#}",
+            path.display()
+        );
+        Ok(())
     }
 
     fn offer_to_save(&mut self) -> Result<()> {

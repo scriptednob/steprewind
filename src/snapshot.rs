@@ -15,6 +15,7 @@ use crate::style::NOTICE;
 const STORE_DIR: &str = ".steprewind";
 const IGNORE_FILE: &str = ".steprewindignore";
 const LOCK_FILE: &str = "lock";
+const KEPT_PREFIX: &str = "kept-";
 const MAX_THREADS: usize = 8;
 
 #[derive(Clone, PartialEq)]
@@ -32,7 +33,7 @@ enum Kind {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Entry {
     kind: Kind,
     blob: Option<PathBuf>,
@@ -355,6 +356,48 @@ impl Workspace {
         Ok(changed.len())
     }
 
+    pub fn keep(&self, snapshots: &[&Snapshot]) -> Result<PathBuf> {
+        let kept = self.store.create_kept_dir()?;
+        let width = snapshots.len().to_string().len();
+        let mut last = 0;
+        for steps in snapshots.chunk_by(|left, right| left.tree == right.tree) {
+            let snapshot = steps[0];
+            let first = last + 1;
+            last += steps.len();
+            let name = if first == last {
+                format!("step-{first:0width$}")
+            } else {
+                format!("steps-{first:0width$}-to-{last:0width$}")
+            };
+            let step_dir = kept.join(name);
+            fs::create_dir(&step_dir)?;
+
+            let mut files = Vec::new();
+            for (path, entry) in &snapshot.tree {
+                let kept_path = step_dir.join(path);
+                match (&entry.kind, &entry.blob) {
+                    (Kind::Dir, _) => fs::create_dir_all(&kept_path)?,
+                    (Kind::File { .. }, Some(blob)) => files.push((blob, kept_path)),
+                    (Kind::File { .. }, None) => {}
+                    (Kind::Link { target, is_dir }, _) => {
+                        if let Err(error) = create_link(target, &kept_path, *is_dir) {
+                            eprintln!(
+                                "{NOTICE}warning:{NOTICE:#} cannot keep link {}: {error}",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            }
+            for result in parallel_map(&files, |(blob, kept_path)| {
+                fs::hard_link(blob, kept_path).or_else(|_| copy_file(blob, kept_path))
+            }) {
+                result.with_context(|| format!("cannot write to {}", step_dir.display()))?;
+            }
+        }
+        Ok(kept)
+    }
+
     fn scan(&self) -> Result<Tree> {
         let mut tree = Tree::new();
         let mut dirs = vec![PathBuf::new()];
@@ -505,6 +548,20 @@ impl Store {
             lock: Some(lock),
         })
     }
+
+    fn create_kept_dir(&self) -> Result<PathBuf> {
+        let mut number = 1;
+        loop {
+            let path = self.base.join(format!("{KEPT_PREFIX}{number}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+                Err(error) => {
+                    return Err(error).with_context(|| format!("cannot create {}", path.display()));
+                }
+            }
+        }
+    }
 }
 
 impl Drop for Store {
@@ -517,14 +574,57 @@ impl Drop for Store {
             );
             return;
         }
-        let is_last = fs::read_dir(&self.base).is_ok_and(|entries| entries.count() == 1);
-        if is_last && fs::remove_file(self.base.join(".gitignore")).is_ok() {
-            let _ = fs::remove_dir(&self.base);
-        }
+        remove_empty_store(&self.base);
     }
 }
 
-fn remove_abandoned_runs(base: &Path) -> Result<()> {
+pub struct Cleanup {
+    pub removed: usize,
+    pub in_use: usize,
+}
+
+pub fn remove_saved_runs(root: &Path) -> Result<Cleanup> {
+    let root = std::path::absolute(root)?;
+    if !root.is_dir() {
+        bail!("workspace not found: {}", root.display());
+    }
+    let base = root.join(STORE_DIR);
+    if !base.is_dir() {
+        return Ok(Cleanup {
+            removed: 0,
+            in_use: 0,
+        });
+    }
+
+    let mut cleanup = remove_abandoned_runs(&base)?;
+    for entry in fs::read_dir(&base)? {
+        let entry = entry?;
+        let is_kept = entry.file_name().to_string_lossy().starts_with(KEPT_PREFIX);
+        if is_kept && entry.file_type()?.is_dir() {
+            remove_run(&entry.path())?;
+            cleanup.removed += 1;
+        }
+    }
+    remove_empty_store(&base);
+    Ok(cleanup)
+}
+
+fn remove_empty_store(base: &Path) {
+    let is_last = fs::read_dir(base).is_ok_and(|entries| entries.count() == 1);
+    if is_last && fs::remove_file(base.join(".gitignore")).is_ok() {
+        let _ = fs::remove_dir(base);
+    }
+}
+
+fn remove_run(path: &Path) -> Result<()> {
+    fs::remove_dir_all(path).with_context(|| format!("cannot remove {}", path.display()))
+}
+
+fn remove_abandoned_runs(base: &Path) -> Result<Cleanup> {
+    let mut cleanup = Cleanup {
+        removed: 0,
+        in_use: 0,
+    };
     for entry in fs::read_dir(base)? {
         let path = entry?.path();
         let Ok(lock) = File::open(path.join(LOCK_FILE)) else {
@@ -532,11 +632,13 @@ fn remove_abandoned_runs(base: &Path) -> Result<()> {
         };
         if lock.try_lock().is_ok() {
             drop(lock);
-            fs::remove_dir_all(&path)
-                .with_context(|| format!("cannot remove {}", path.display()))?;
+            remove_run(&path)?;
+            cleanup.removed += 1;
+        } else {
+            cleanup.in_use += 1;
         }
     }
-    Ok(())
+    Ok(cleanup)
 }
 
 fn read_kind(path: &Path) -> std::io::Result<Option<Kind>> {

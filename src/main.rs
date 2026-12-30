@@ -17,7 +17,7 @@ use clap::{Parser, Subcommand};
 
 use crate::parser::Script;
 use crate::shell::Shell;
-use crate::style::{FAILURE, MUTED, STEP};
+use crate::style::{FAILURE, MUTED, NOTICE, STEP};
 
 #[derive(Parser)]
 #[command(version)]
@@ -35,6 +35,8 @@ enum Command {
         workspace: PathBuf,
         #[arg(long)]
         no_snapshots: bool,
+        #[arg(long, conflicts_with = "no_snapshots")]
+        keep: bool,
         #[arg(
             long = "break",
             value_name = "STEP",
@@ -49,29 +51,48 @@ enum Command {
     Steps {
         script: PathBuf,
     },
+    Gc {
+        #[arg(long, value_name = "DIR", default_value = ".")]
+        workspace: PathBuf,
+    },
 }
 
 fn run(cli: Cli) -> Result<i32> {
-    let shell = Shell::find(cli.shell)?;
+    let find_shell = || Shell::find(cli.shell);
     match cli.command {
         Command::Run {
             workspace,
             no_snapshots,
+            keep,
             breakpoints,
             script,
             args,
         } => {
+            let shell = find_shell()?;
             let script = Script::load(&shell, &script)?;
             let workspace = (!no_snapshots).then_some(workspace.as_path());
-            runner::run(&shell, &script, &args, workspace, &breakpoints)
+            runner::run(&shell, &script, &args, workspace, &breakpoints, keep)
         }
         Command::Steps { script } => {
+            let shell = find_shell()?;
             let script = Script::load(&shell, &script)?;
             for step in &script.steps {
                 println!(
                     "{STEP}{:>3}{STEP:#}  {MUTED}line {:<4}{MUTED:#} {}",
                     step.index, step.line, step.title
                 );
+            }
+            Ok(0)
+        }
+        Command::Gc { workspace } => {
+            let cleanup = snapshot::remove_saved_runs(&workspace)?;
+            match cleanup.removed {
+                0 => println!("no saved runs to remove"),
+                1 => println!("removed 1 saved run"),
+                count => println!("removed {count} saved runs"),
+            }
+            if cleanup.in_use > 0 {
+                println!("{NOTICE}left {} still running{NOTICE:#}", cleanup.in_use);
             }
             Ok(0)
         }
