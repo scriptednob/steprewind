@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::PathBuf;
 use std::time::Instant;
 
 use anstream::eprintln;
@@ -8,44 +8,48 @@ use anyhow::{Result, bail};
 
 use crate::diff;
 use crate::editor;
-use crate::parser::{Script, Step, check_syntax};
+use crate::parser::Step;
+use crate::program::{Outcome, Program};
 use crate::prompt::{Action, Prompt};
-use crate::session::{Outcome, Session, ShellState};
 use crate::shell::Shell;
 use crate::snapshot::{Snapshot, Workspace};
 use crate::style::{FAILURE, MUTED, NOTICE, STEP, SUCCESS, TITLE};
 
-struct Checkpoint {
-    files: Snapshot,
-    state: ShellState,
+pub struct Options {
+    pub workspace: Option<PathBuf>,
+    pub breakpoints: Vec<usize>,
+    pub keep: bool,
 }
 
-struct Runner<'a> {
+struct Checkpoint<S> {
+    files: Snapshot,
+    state: S,
+}
+
+struct Runner<'a, P: Program> {
     shell: &'a Shell,
-    script: &'a Script,
+    program: P,
     steps: Vec<Step>,
     edited: BTreeSet<usize>,
     skipped: BTreeSet<usize>,
     prompt: Prompt,
-    session: Session<'a>,
     workspace: Option<Workspace>,
     breakpoints: BTreeSet<usize>,
     is_resumed: bool,
-    checkpoints: Vec<Checkpoint>,
-    after_failure: Option<Checkpoint>,
+    checkpoints: Vec<Checkpoint<P::State>>,
+    after_failure: Option<Checkpoint<P::State>>,
     next: usize,
 }
 
 pub fn run(
     shell: &Shell,
-    script: &Script,
-    args: &[String],
-    workspace: Option<&Path>,
-    breakpoints: &[usize],
-    keep: bool,
+    program: impl Program,
+    steps: Vec<Step>,
+    options: Options,
 ) -> Result<i32> {
-    let total = script.steps.len();
-    if let Some(number) = breakpoints
+    let total = steps.len();
+    if let Some(number) = options
+        .breakpoints
         .iter()
         .find(|&&number| number == 0 || number > total)
     {
@@ -53,28 +57,31 @@ pub fn run(
     }
     let mut runner = Runner {
         shell,
-        script,
-        steps: script.steps.clone(),
+        program,
+        steps,
         edited: BTreeSet::new(),
         skipped: BTreeSet::new(),
         prompt: Prompt::new()?,
-        session: Session::new(shell, script, args)?,
-        workspace: workspace.map(Workspace::open).transpose()?,
-        breakpoints: breakpoints.iter().copied().collect(),
+        workspace: options
+            .workspace
+            .as_deref()
+            .map(Workspace::open)
+            .transpose()?,
+        breakpoints: options.breakpoints.into_iter().collect(),
         is_resumed: false,
         checkpoints: Vec::new(),
         after_failure: None,
         next: 0,
     };
     let code = runner.run()?;
-    if keep {
+    if options.keep {
         runner.keep_snapshots()?;
     }
     runner.offer_to_save()?;
     Ok(code)
 }
 
-impl Runner<'_> {
+impl<P: Program> Runner<'_, P> {
     fn run(&mut self) -> Result<i32> {
         let total = self.steps.len();
         let mut last_code = 0;
@@ -82,22 +89,30 @@ impl Runner<'_> {
         while let Some(step) = self.steps.get(self.next).cloned() {
             self.save_checkpoint()?;
             let was_resumed = std::mem::take(&mut self.is_resumed);
-            if !was_resumed && self.breakpoints.contains(&step.index) {
+            let reason = self.program.reason_to_pause(&step);
+            let must_pause = reason.is_some() || self.breakpoints.contains(&step.index);
+            if !was_resumed && must_pause {
                 eprintln!(
                     "\n{NOTICE}stopped before step {}/{total}{NOTICE:#}\n  {MUTED}{}:{}:{MUTED:#} {}",
-                    step.index, self.script.name, step.line, step.title
+                    step.index,
+                    self.program.name(),
+                    step.line,
+                    step.title
                 );
+                if let Some(reason) = reason {
+                    eprintln!("{NOTICE}{reason}{NOTICE:#}");
+                }
                 if self.pause(false)? {
                     continue;
                 }
-                return self.session.run_exit_trap(1);
+                return self.program.finish(1);
             }
             eprintln!(
                 "{STEP}[{}/{total}]{STEP:#} {TITLE}{}{TITLE:#}",
                 step.index, step.title
             );
             let started = Instant::now();
-            let outcome = self.session.run_step(&step)?;
+            let outcome = self.program.run_step(&step)?;
             let elapsed = started.elapsed().as_secs_f64();
 
             let (code, stopped) = match outcome {
@@ -117,7 +132,9 @@ impl Runner<'_> {
                 );
                 eprintln!(
                     "  {MUTED}{}:{}:{MUTED:#} {}",
-                    self.script.name, step.line, step.title
+                    self.program.name(),
+                    step.line,
+                    step.title
                 );
                 if self.pause(true)? {
                     continue;
@@ -125,11 +142,11 @@ impl Runner<'_> {
             }
             return match outcome {
                 Outcome::Replaced { .. } => Ok(code),
-                _ => self.session.run_exit_trap(code),
+                _ => self.program.finish(code),
             };
         }
 
-        let code = self.session.run_exit_trap(last_code)?;
+        let code = self.program.finish(last_code)?;
         if code == 0 && self.skipped.is_empty() {
             eprintln!("\n{SUCCESS}all {total} steps finished{SUCCESS:#}");
         } else if code == 0 {
@@ -158,7 +175,7 @@ impl Runner<'_> {
         self.checkpoints.truncate(self.next);
         self.checkpoints.push(Checkpoint {
             files,
-            state: self.session.state()?,
+            state: self.program.state()?,
         });
         Ok(())
     }
@@ -170,7 +187,7 @@ impl Runner<'_> {
         if has_failed {
             self.after_failure = Some(Checkpoint {
                 files: workspace.mark()?,
-                state: self.session.state()?,
+                state: self.program.state()?,
             });
         }
         eprintln!("type {STEP}:help{STEP:#} to see what you can do");
@@ -236,6 +253,10 @@ impl Runner<'_> {
 
     fn edit_step(&mut self) -> Result<bool> {
         let step = &mut self.steps[self.next];
+        if !step.is_editable {
+            eprintln!("{NOTICE}only run steps can be edited{NOTICE:#}");
+            return Ok(false);
+        }
         let command = step.command();
         let edited = if command.contains('\n') {
             editor::edit(self.shell, &mut self.prompt, &command)
@@ -254,7 +275,7 @@ impl Runner<'_> {
             eprintln!("{NOTICE}step {} was not changed{NOTICE:#}", step.index);
             return Ok(false);
         }
-        if let Err(error) = check_syntax(self.shell, &self.script.file_name, edited) {
+        if let Err(error) = self.program.check_command(step, edited) {
             eprintln!(
                 "{FAILURE}{error:#}{FAILURE:#}, step {} was not changed",
                 step.index
@@ -299,12 +320,12 @@ impl Runner<'_> {
         }
         if !self
             .prompt
-            .confirm(&format!("save to {}?", self.script.name))?
+            .confirm(&format!("save to {}?", self.program.name()))?
         {
             return Ok(());
         }
-        match self.script.write_commands(&steps) {
-            Ok(()) => eprintln!("{SUCCESS}saved {}{SUCCESS:#}", self.script.name),
+        match self.program.write_commands(&steps) {
+            Ok(()) => eprintln!("{SUCCESS}saved {}{SUCCESS:#}", self.program.name()),
             Err(error) => eprintln!("{FAILURE}{error:#}{FAILURE:#}"),
         }
         Ok(())
@@ -332,7 +353,7 @@ impl Runner<'_> {
         let started = Instant::now();
         let checkpoint = &self.checkpoints[number - 1];
         let changed = workspace.restore(&checkpoint.files)?;
-        self.session.restore_state(&checkpoint.state)?;
+        self.program.restore_state(&checkpoint.state)?;
         self.next = number - 1;
         self.skipped.retain(|&position| position < number - 1);
         eprintln!(
@@ -375,8 +396,8 @@ impl Runner<'_> {
             bail!("step {number} has not run yet");
         };
         let files = before.files.changes(&after.files);
-        let old = self.session.variables(&before.state)?;
-        let new = self.session.variables(&after.state)?;
+        let old = self.program.variables(&before.state)?;
+        let new = self.program.variables(&after.state)?;
 
         eprintln!(
             "{STEP}step {number}/{}{STEP:#} {TITLE}{}{TITLE:#}",

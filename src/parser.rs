@@ -17,6 +17,7 @@ pub struct Step {
     pub last_line: usize,
     pub title: String,
     pub source: String,
+    pub is_editable: bool,
 }
 
 impl Step {
@@ -157,6 +158,7 @@ fn build_steps(source: &str, ends: &[usize]) -> Vec<Step> {
             last_line: end,
             title: title(body[offset]),
             source: body.join("\n"),
+            is_editable: true,
         });
         start = end;
     }

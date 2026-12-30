@@ -29,6 +29,19 @@ impl Shell {
         }
         command
     }
+
+    pub fn tool(&self, name: &str) -> Command {
+        let mut command = Command::new(name);
+        command.env("PATH", self.search_path());
+        command
+    }
+
+    pub fn search_path(&self) -> OsString {
+        self.path
+            .clone()
+            .or_else(|| env::var_os("PATH"))
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(windows)]

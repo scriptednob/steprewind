@@ -67,19 +67,20 @@ fn compare_variables(before: &Variables, after: &Variables) -> Vec<(Change, Stri
 }
 
 fn describe(name: &str, old: Option<&String>, new: Option<&String>) -> String {
+    let sign = if name.contains('.') { "" } else { "$" };
     match (old, new) {
         (Some(old), Some(new)) if value(old) == value(new) => {
-            format!("${name}: {} -> {}", shorten(old), shorten(new))
+            format!("{sign}{name}: {} -> {}", shorten(old), shorten(new))
         }
         (Some(old), Some(new)) => {
             format!(
-                "${name}: {} -> {}",
+                "{sign}{name}: {} -> {}",
                 shorten(value(old)),
                 shorten(value(new))
             )
         }
-        (None, Some(new)) => format!("${name}: {}", shorten(value(new))),
-        _ => format!("${name}"),
+        (None, Some(new)) => format!("{sign}{name}: {}", shorten(value(new))),
+        _ => format!("{sign}{name}"),
     }
 }
 

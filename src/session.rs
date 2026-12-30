@@ -7,7 +7,8 @@ use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
 
 use crate::diff::Variables;
-use crate::parser::{Script, Step, forward_slashes};
+use crate::parser::{Script, Step, check_syntax, forward_slashes};
+use crate::program::{Outcome, Program};
 use crate::shell::Shell;
 
 const PRELUDE: &str = include_str!("scripts/prelude.sh");
@@ -17,13 +18,6 @@ const LAUNCHER: &str = r#"__sr_dir=$1; shift; . "$__sr_dir/prelude.sh"; . "$__sr
 const STEP_FOOTER: &str =
     r#"{ __sr_status=$? __sr_exited=0; . "$__sr_dir/epilogue.sh"; } 2>/dev/null"#;
 const CLEANUP: &str = "trap - ERR\neval \"$__sr_exit_trap\"\n";
-
-#[derive(Clone, Copy)]
-pub enum Outcome {
-    Completed { code: i32, failed: bool },
-    Exited { code: i32 },
-    Replaced { code: i32 },
-}
 
 #[derive(Clone)]
 pub struct ShellState {
@@ -55,7 +49,36 @@ impl<'a> Session<'a> {
         Ok(Self { shell, script, dir })
     }
 
-    pub fn state(&self) -> Result<ShellState> {
+    fn launch(&self, file: &str) -> Result<i32> {
+        let launcher = format!("__sr_file={}; {LAUNCHER}", quote(file));
+        let status = self
+            .shell
+            .command()
+            .args(["--noprofile", "--norc", "-c", &launcher])
+            .arg(&self.script.name)
+            .arg(forward_slashes(self.dir.path()))
+            .status()
+            .context("cannot start bash")?;
+        Ok(status.code().unwrap_or(1))
+    }
+
+    fn variables_path(&self) -> PathBuf {
+        self.dir.path().join("state.sh")
+    }
+
+    fn options_path(&self) -> PathBuf {
+        self.dir.path().join("options.sh")
+    }
+}
+
+impl Program for Session<'_> {
+    type State = ShellState;
+
+    fn name(&self) -> &str {
+        &self.script.name
+    }
+
+    fn state(&self) -> Result<Self::State> {
         let options = match fs::read(self.options_path()) {
             Ok(options) => Some(options),
             Err(error) if error.kind() == ErrorKind::NotFound => None,
@@ -67,7 +90,7 @@ impl<'a> Session<'a> {
         })
     }
 
-    pub fn restore_state(&self, state: &ShellState) -> Result<()> {
+    fn restore_state(&mut self, state: &ShellState) -> Result<()> {
         fs::write(self.variables_path(), &state.variables)?;
         match &state.options {
             Some(options) => fs::write(self.options_path(), options)?,
@@ -77,7 +100,7 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    pub fn variables(&self, state: &ShellState) -> Result<Variables> {
+    fn variables(&self, state: &ShellState) -> Result<Variables> {
         fs::write(self.dir.path().join("variables.sh"), VARIABLES)?;
         fs::write(self.dir.path().join("saved.sh"), &state.variables)?;
         let mode = if state.options.is_some() {
@@ -112,7 +135,7 @@ impl<'a> Session<'a> {
             .collect())
     }
 
-    pub fn run_step(&self, step: &Step) -> Result<Outcome> {
+    fn run_step(&mut self, step: &Step) -> Result<Outcome> {
         let result_path = self.dir.path().join("result");
         if result_path.exists() {
             fs::remove_file(&result_path)?;
@@ -133,7 +156,7 @@ impl<'a> Session<'a> {
         parse_result(&fs::read_to_string(&result_path)?)
     }
 
-    pub fn run_exit_trap(&self, code: i32) -> Result<i32> {
+    fn finish(&mut self, code: i32) -> Result<i32> {
         if !self.options_path().exists() {
             return Ok(code);
         }
@@ -144,25 +167,16 @@ impl<'a> Session<'a> {
         self.launch("cleanup.sh")
     }
 
-    fn launch(&self, file: &str) -> Result<i32> {
-        let launcher = format!("__sr_file={}; {LAUNCHER}", quote(file));
-        let status = self
-            .shell
-            .command()
-            .args(["--noprofile", "--norc", "-c", &launcher])
-            .arg(&self.script.name)
-            .arg(forward_slashes(self.dir.path()))
-            .status()
-            .context("cannot start bash")?;
-        Ok(status.code().unwrap_or(1))
+    fn reason_to_pause(&self, _step: &Step) -> Option<String> {
+        None
     }
 
-    fn variables_path(&self) -> PathBuf {
-        self.dir.path().join("state.sh")
+    fn check_command(&self, _step: &Step, command: &str) -> Result<()> {
+        check_syntax(self.shell, &self.script.file_name, command)
     }
 
-    fn options_path(&self) -> PathBuf {
-        self.dir.path().join("options.sh")
+    fn write_commands(&self, steps: &[Step]) -> Result<()> {
+        self.script.write_commands(steps)
     }
 }
 
