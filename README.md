@@ -13,6 +13,7 @@
 - [About](#about)
 - [Install](#install)
 - [Commands](#commands)
+- [GitHub Actions](#github-actions)
 - [Limitations](#limitations)
 - [License](#license)
 
@@ -78,6 +79,22 @@ steprewind(4)> :help
   :q,  :quit                  stop and leave the files as they are
   :h,  :help                  show this list
 ```
+
+## GitHub Actions
+
+You can also run a job from a workflow file on your own machine:
+
+```sh
+steprewind run .github/workflows/ci.yml --job test
+```
+
+Each step in the job becomes a step you can rewind, edit or retry. If you edit a `run` step, you can save the change back to the workflow file.
+
+`uses` steps download the real action and run it. steprewind asks first, because an action can install things on your machine and a rewind won't remove them. JavaScript actions need [Node](https://nodejs.org).
+
+If the job has a matrix, pick a combination with `--matrix os=ubuntu-latest`. Secrets are read from environment variables with the same name.
+
+Docker actions, service containers and reusable workflows don't work. Steps that need GitHub's servers, like `actions/cache` and `actions/upload-artifact`, are skipped.
 
 ## Limitations
 
