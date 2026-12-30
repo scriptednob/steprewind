@@ -445,14 +445,11 @@ fn choose_matrix(
         let runs_on = scope.expand_value(&job["runs-on"])?;
         choices.push((values, runs_on.to_string().to_lowercase()));
     }
-    let own = ["windows", "macos", "ubuntu", "linux"]
-        .into_iter()
-        .filter(|name| match *name {
-            "windows" => cfg!(windows),
-            "macos" => cfg!(target_os = "macos"),
-            _ => cfg!(target_os = "linux"),
-        })
-        .collect::<Vec<_>>();
+    let own: &[&str] = match env::consts::OS {
+        "windows" => &["windows"],
+        "macos" => &["macos"],
+        _ => &["ubuntu", "linux"],
+    };
     let is_native = |runs_on: &str| own.iter().any(|name| runs_on.contains(name));
     let position = choices
         .iter()
