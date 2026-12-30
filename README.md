@@ -111,6 +111,8 @@ Docker actions don't work, and neither do jobs that use containers or call anoth
 
 steprewind only snapshots the directory you run it from. Changes made outside that directory or in a database stay after a rewind.
 
+Every step runs in a new bash. Variables, functions and background jobs still work across steps, and so does `exec > log`. A file opened for reading with `exec 3< file` closes when its step ends, and so does a `coproc`.
+
 While a script runs, steprewind copies files into `.steprewind`. That can take up a lot of disk space in a large repo, so put folders like `node_modules` or `target` in `.steprewindignore`.
 
 ## License

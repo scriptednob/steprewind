@@ -6,6 +6,11 @@ fi
 
 . "$1" 2>/dev/null
 
+\builtin shopt -u expand_aliases
+while IFS= \builtin read -r __sr_name; do
+  \builtin unset -f "$__sr_name"
+done < <(\builtin compgen -A function)
+
 while IFS= read -r __sr_name; do
   case $__sr_name in
     __sr_* | _ | BASH | BASHOPTS | BASHPID | BASH_* | COLUMNS | COMP_* | DIRSTACK | EPOCH* | EUID | \

@@ -178,3 +178,99 @@ fn rejects_syntax_errors() {
     assert_eq!((code, stdout.as_str()), (2, ""));
     assert!(stderr.contains("syntax error"), "{stderr}");
 }
+
+#[test]
+fn keeps_exit_status() {
+    let (_, stdout, stderr) = run(
+        "(exit 0) | (exit 3) | (exit 0)\necho \"$? ${PIPESTATUS[*]}\"\n! true\necho \"$?\"\nmkdir sub\ncd $_\necho \"${PWD##*/}\"\n",
+    );
+    assert_eq!(stdout, "0 0 3 0\n1\nsub\n", "{stderr}");
+}
+
+#[test]
+fn keeps_types() {
+    assert_stdout("declare -i total\ntotal=2+3\necho \"$total\"\n", "5\n");
+}
+
+#[test]
+fn keeps_matches() {
+    let supported = run("([[ a =~ a ]] && BASH_REMATCH=(1)) 2>/dev/null || exit 9\n").0 == 0;
+    if supported {
+        assert_stdout(
+            "[[ ab-12 =~ ([a-z]+)-([0-9]+) ]]\necho \"${BASH_REMATCH[2]}\"\n",
+            "12\n",
+        );
+    }
+}
+
+#[test]
+fn waits_in_strict_mode() {
+    assert_stdout(
+        "set -euo pipefail\nsleep 0.1 &\npid=$!\nwait \"$pid\"\necho done\n",
+        "done\n",
+    );
+}
+
+#[test]
+fn keeps_aliases() {
+    assert_stdout(
+        "shopt -s expand_aliases\nalias hi='echo hello'\nhi\n",
+        "hello\n",
+    );
+}
+
+#[test]
+fn allows_replaced_builtins() {
+    assert_stdout(
+        "echo() { builtin echo \"[$*]\"; }\nread() { :; }\ndeclare() { :; }\ncd() { builtin cd \"$@\" && echo moved; }\nmkdir sub\ncd sub\necho hi\n",
+        "[moved]\n[hi]\n",
+    );
+}
+
+#[test]
+fn waits_for_jobs() {
+    assert_stdout(
+        "(sleep 0.3; echo late > file) &\nwait\ncat file\n(sleep 0.3; exit 3) &\npid=$!\nwait \"$pid\" || echo \"code $?\"\n",
+        "late\ncode 3\n",
+    );
+}
+
+#[test]
+fn stops_jobs() {
+    assert_stdout(
+        "sleep 60 &\nkill $!\nsleep 60 &\ntrap 'kill $(jobs -p) && echo stopped' EXIT\ntrue\n",
+        "stopped\n",
+    );
+}
+
+#[test]
+fn keeps_redirections() {
+    assert_stdout(
+        "exec 3>&1 > log\necho one\necho two\nexec >&3\ncat log\n",
+        "one\ntwo\n",
+    );
+}
+
+#[test]
+fn warns_about_lost_redirections() {
+    let (_, _, stderr) = run("echo a > file\nexec 4< file\n");
+    assert!(stderr.contains("can't keep this open"), "{stderr}");
+}
+
+#[test]
+fn keeps_quoted_text() {
+    assert_stdout(
+        "cat <<'END'\n$! ${BASH_SOURCE[0]}\nEND\necho '$! $$'\n(return 0 2>/dev/null) || echo direct\n",
+        "$! ${BASH_SOURCE[0]}\n$! $$\ndirect\n",
+    );
+}
+
+#[test]
+fn splits_heredocs_in_substitutions() {
+    assert_stdout("x=$(cat <<END\na b\nEND\n)\necho \"$x\"\n", "a b\n");
+}
+
+#[test]
+fn keeps_process_id() {
+    assert_stdout("echo x > \"file.$$\"\ncat \"file.$$\"\n", "x\n");
+}
